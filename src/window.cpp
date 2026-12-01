@@ -1,8 +1,9 @@
 #include "window.hpp"
+#include "calculation_csv.hpp"
+#include "plot.hpp"
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -11,31 +12,28 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
-#include <QPixmap>
-#include <QPaintEvent>
-#include <QMetaObject>
 #include <QInputDialog>
-#include <QPainterPath>
 #include <QStatusBar>
 #include <QStringConverter>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QTableWidget>
 #include <QTabWidget>
-#include <QTextStream>
 #include <QVBoxLayout>
 #include <QUuid>
 #include <cmath>
 #include <algorithm>
+#include <map>
 
 static QDoubleSpinBox* spin(double v = 0, double low = -1e12, double high = 1e12, int dec = 8) {
     auto* s = new QDoubleSpinBox;
@@ -53,100 +51,10 @@ static QWidget* column(QWidget* a, QWidget* b) {
     return w;
 }
 
-Plot::Plot(QWidget* parent)
-    : QWidget(parent) {
-    setMinimumHeight(290);
-    setAutoFillBackground(true);
-}
-
-void Plot::showData(std::vector<med::Point> src, std::vector<med::Point> calc, const QString& x, bool log) {
-    original = std::move(src);
-    calculated = std::move(calc);
-    axis = x;
-    logAxis = log;
-    update();
-}
-
-void Plot::savePng(const QString& path) {
-    QPixmap pix(size() * devicePixelRatioF());
-    pix.setDevicePixelRatio(devicePixelRatioF());
-    pix.fill(Qt::white);
-    render(&pix);
-    if (!pix.save(path, "PNG")) throw std::runtime_error("FILE_ERROR: PNG save failed");
-}
-
-void Plot::paintEvent(QPaintEvent*) {
-    QPainter p(this);
-    p.fillRect(rect(), Qt::white);
-    p.setRenderHint(QPainter::Antialiasing);
-    QRectF box = rect().adjusted(75, 30, -28, -65);
-    p.setPen(QPen(QColor("#64748b"), 1));
-    p.drawLine(box.bottomLeft(), box.topLeft());
-    p.drawLine(box.bottomLeft(), box.bottomRight());
-    p.setPen(Qt::black);
-    p.drawText(QRectF(box.left(), height() - 44, box.width(), 26), Qt::AlignCenter, axis);
-    p.save();
-    p.translate(17, box.center().y());
-    p.rotate(-90);
-    p.drawText(QRectF(-box.height() / 2, -12, box.height(), 24), Qt::AlignCenter, "αE, В/А");
-    p.restore();
-    if (original.empty() && calculated.empty()) {
-        p.drawText(box, Qt::AlignCenter, "Импортируйте серию и запустите расчёт");
-        return;
-    }
-    std::vector<med::Point> all = original;
-    all.insert(all.end(), calculated.begin(), calculated.end());
-    double xmin = all.front().x, xmax = xmin, ymin = all.front().alpha, ymax = ymin;
-    for (auto v : all) {
-        xmin = std::min(xmin, v.x);
-        xmax = std::max(xmax, v.x);
-        ymin = std::min(ymin, v.alpha);
-        ymax = std::max(ymax, v.alpha);
-    }
-    if (xmax == xmin) xmax = xmin + 1;
-    if (ymax == ymin) {
-        ymin -= 1;
-        ymax += 1;
-    }
-    bool useLog = logAxis && xmin > 0;
-    auto tx = [&](double x) {
-        return box.left()
-               + box.width()
-                     * (useLog ? (std::log(x) - std::log(xmin)) / (std::log(xmax) - std::log(xmin))
-                               : (x - xmin) / (xmax - xmin));
-    };
-    auto ty = [&](double y) { return box.bottom() - box.height() * (y - ymin) / (ymax - ymin); };
-    p.setPen(QColor("#475569"));
-    for (int i = 0; i <= 4; ++i) {
-        double t = i / 4.;
-        p.drawText(QRectF(box.left() - 70, box.bottom() - t * box.height() - 10, 64, 22),
-                   Qt::AlignRight,
-                   QString::number(ymin + (ymax - ymin) * t, 'g', 3));
-        double xv =
-            useLog ? std::exp(std::log(xmin) + (std::log(xmax) - std::log(xmin)) * t) : xmin + (xmax - xmin) * t;
-        p.drawText(QRectF(box.left() + box.width() * t - 35, box.bottom() + 8, 70, 22),
-                   Qt::AlignCenter,
-                   QString::number(xv, 'g', 4));
-    }
-    if (calculated.size() > 1) {
-        p.setPen(QPen(QColor("#2563eb"), 2));
-        QPainterPath path;
-        path.moveTo(tx(calculated.front().x), ty(calculated.front().alpha));
-        for (size_t i = 1; i < calculated.size(); ++i) path.lineTo(tx(calculated[i].x), ty(calculated[i].alpha));
-        p.drawPath(path);
-    }
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor("#e11d48"));
-    for (auto v : original) p.drawEllipse(QPointF(tx(v.x), ty(v.alpha)), 4, 4);
-    p.setPen(QColor("#e11d48"));
-    p.drawText(box.left() + 8, 17, "● исходные точки");
-    p.setPen(QColor("#2563eb"));
-    p.drawText(box.left() + 175, 17, "━ расчётная кривая");
-}
-
 Window::Window(const QString& path, QWidget* parent)
     : QMainWindow(parent)
-    , store(path) {
+    , store(path)
+    , modeling(store) {
     setWindowTitle("АС МЭД · исследовательская лаборатория · прототип");
     resize(1250, 850);
     tabs = new QTabWidget;
@@ -157,14 +65,6 @@ Window::Window(const QString& path, QWidget* parent)
     buildHistory();
     refresh();
     status("Готово. Данные: " + path);
-}
-
-Window::~Window() {
-    cancel = true;
-    if (calcThread) {
-        calcThread->wait();
-        delete calcThread;
-    }
 }
 
 void Window::status(const QString& s) {
@@ -178,7 +78,9 @@ void Window::error(const QString& s) {
 }
 
 QString Window::axisTitle(const QString& k) const {
-    return k == "FREQUENCY" ? "f, Гц" : k == "BIAS_FIELD" ? "H₀, А/м" : "N, слои";
+    if (k == "FREQUENCY") return "Частота f, Гц";
+    if (k == "BIAS_FIELD") return "Подмагничивание H₀, А/м";
+    return "Число слоёв N";
 }
 
 void Window::buildCatalog() {
@@ -191,6 +93,22 @@ void Window::buildCatalog() {
     materialValue = spin(1);
     materialUnit = new QLineEdit("Па");
     materialSource = new QLineEdit("Учебный ввод");
+    materialCard = new QComboBox;
+    auto* openMaterial = new QPushButton("Открыть материал");
+    a->addRow("Каталог", materialCard);
+    a->addRow(openMaterial);
+    connect(openMaterial, &QPushButton::clicked, this, [this] {
+        try {
+            const auto card = store.material(materialCard->currentData().toInt());
+            materialName->setText(card.name);
+            materialProperty->setText(card.property);
+            materialValue->setValue(card.value);
+            materialUnit->setText(card.unit);
+            materialSource->setText(card.source);
+        } catch (const std::exception& e) {
+            error(QString::fromUtf8(e.what()));
+        }
+    });
     a->addRow("Название", materialName);
     a->addRow("Свойство", materialProperty);
     a->addRow("Значение", materialValue);
@@ -200,12 +118,13 @@ void Window::buildCatalog() {
     a->addRow(addMaterial);
     connect(addMaterial, &QPushButton::clicked, this, [this] {
         try {
-            store.createMaterial(materialName->text(),
+            const auto id = store.createMaterial(materialName->text(),
                                  materialProperty->text(),
                                  materialValue->value(),
                                  materialUnit->text(),
                                  materialSource->text());
             refresh();
+            materialCard->setCurrentIndex(materialCard->findData(id));
             status("Материал сохранён");
         } catch (const std::exception& e) {
             error(e.what());
@@ -218,6 +137,10 @@ void Window::buildCatalog() {
     sampleLength = spin(.02, 0, 100, 7);
     sampleWidth = spin(.01, 0, 100, 7);
     materialSelect = new QComboBox;
+    sampleSelect = new QComboBox;
+    auto* openSample = new QPushButton("Открыть образец");
+    b->addRow("Каталог версий", sampleSelect);
+    b->addRow(openSample);
     layerThickness = spin(.0005, 0, 100, 8);
     auto* layersView = new QLabel("Слои пока не добавлены");
     layersView->setWordWrap(true);
@@ -232,24 +155,47 @@ void Window::buildCatalog() {
     b->addRow(addLayer);
     b->addRow(layersView);
     b->addRow(saveSample);
-    connect(addLayer, &QPushButton::clicked, this, [this, layersView] {
+    const auto showLayers = [this, layersView] {
+        QStringList list;
+        for (const auto& layer : layers) {
+            const auto index = materialSelect->findData(layer.first);
+            list << QString("%1. %2, %3 м").arg(list.size() + 1).arg(materialSelect->itemText(index))
+                                          .arg(layer.second, 0, 'g', 9);
+        }
+        layersView->setText(list.isEmpty() ? QString("Слои пока не добавлены") : list.join("\n"));
+    };
+    connect(openSample, &QPushButton::clicked, this, [this, showLayers] {
+        try {
+            auto card = store.sample(sampleSelect->currentData().toInt());
+            sampleName->setText(card.name);
+            sampleLength->setValue(card.length);
+            sampleWidth->setValue(card.width);
+            sampleClamp->setText(card.clamp);
+            layers = std::move(card.layers);
+            showLayers();
+        } catch (const std::exception& e) {
+            error(QString::fromUtf8(e.what()));
+        }
+    });
+    connect(addLayer, &QPushButton::clicked, this, [this, showLayers] {
         if (materialSelect->currentIndex() < 0 || layerThickness->value() <= 0) {
             error("Выберите материал и положительную толщину");
             return;
         }
         layers.append({materialSelect->currentData().toInt(), layerThickness->value()});
-        layersView->setText(QString("Добавлено слоёв: %1; порядок фиксируется при сохранении").arg(layers.size()));
+        showLayers();
     });
-    connect(saveSample, &QPushButton::clicked, this, [this, layersView] {
+    connect(saveSample, &QPushButton::clicked, this, [this, showLayers] {
         try {
-            store.createSample(sampleName->text(),
+            const auto id = store.createSample(sampleName->text(),
                                sampleLength->value(),
                                sampleWidth->value(),
                                sampleClamp->text(),
                                layers);
             layers.clear();
-            layersView->setText("Слои пока не добавлены");
+            showLayers();
             refresh();
+            sampleSelect->setCurrentIndex(sampleSelect->findData(id));
             status("Версия образца сохранена");
         } catch (const std::exception& e) {
             error(e.what());
@@ -335,65 +281,111 @@ void Window::buildImport() {
 }
 
 void Window::chooseCsv() {
-    auto file = QFileDialog::getOpenFileName(this, "Выберите CSV", {}, "CSV (*.csv);;Все файлы (*)");
+    const auto file = QFileDialog::getOpenFileName(this, "Выберите CSV", {}, "CSV (*.csv);;Все файлы (*)");
     if (file.isEmpty()) return;
-    importedFile = file;
-    QFile f(file);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        error("Не удалось открыть CSV");
-        return;
-    }
-    auto lines = QString::fromUtf8(f.readAll()).split('\n');
+    csvReady = false;
     csvTable->setRowCount(0);
-    int row = 0;
-    for (auto line : lines) {
-        line = line.trimmed();
-        if (line.isEmpty() || line.startsWith('#')) continue;
-        auto c = line.split(';');
-        if (c.size() < 2) c = line.split(',');
-        if (c.size() < 2) continue;
-        csvTable->insertRow(row);
-        csvTable->setItem(row, 0, new QTableWidgetItem(QString::number(row + 1)));
-        csvTable->setItem(row, 1, new QTableWidgetItem(c[0].trimmed()));
-        csvTable->setItem(row, 2, new QTableWidgetItem(c[1].trimmed()));
-        ++row;
+    csvErrors->clear();
+    try {
+        QFile input(file);
+        if (!input.open(QIODevice::ReadOnly))
+            throw std::runtime_error("Не удалось открыть CSV");
+        QStringDecoder utf8(QStringDecoder::Utf8);
+        const QString contents = utf8.decode(input.readAll());
+        if (input.error() != QFileDevice::NoError || utf8.hasError())
+            throw std::runtime_error("Не удалось прочитать CSV в кодировке UTF-8");
+
+        if (contents.startsWith("AS_MED;") || contents.startsWith(QString(QChar::ByteOrderMark) + "AS_MED;")) {
+            openCalculationCsv(contents);
+            return;
+        }
+        const auto rows = readSeriesCsv(contents);
+        csvTable->setRowCount(int(rows.size()));
+        for (int i = 0; i < csvTable->rowCount(); ++i) {
+            const auto& row = rows[i];
+            auto* number = new QTableWidgetItem(QString::number(row.line));
+            number->setData(Qt::UserRole, row.line);
+            number->setFlags(number->flags() & ~Qt::ItemIsEditable);
+            csvTable->setItem(i, 0, number);
+            for (int col = 0; col < 2; ++col)
+                csvTable->setItem(i, col + 1, new QTableWidgetItem(row.fields.value(col).trimmed()));
+        }
+        csvReady = !rows.empty();
+        csvErrors->setPlainText(csvReady ? QString("Загружено строк: %1. Проверьте данные перед публикацией.").arg(rows.size())
+                                        : QString("В CSV нет данных"));
+    } catch (const std::exception& e) {
+        csvErrors->setPlainText(QString::fromUtf8(e.what()));
+        error(QString::fromUtf8(e.what()));
     }
-    csvErrors->setPlainText(
-        QString("Загружено строк: %1. Поддерживается простой CSV с ';' или ',' и заголовком x;alpha.").arg(row));
+}
+
+void Window::openCalculationCsv(const QString& contents) {
+    if (modeling.isRunning()) throw std::runtime_error("Дождитесь завершения текущего расчёта");
+    auto calculation = readCalculationCsv(contents);
+    clearCalculation();
+    importedCsvMetadata = std::move(calculation.metadata);
+    lastSnapshot = importedCsvMetadata.value("snapshot").toObject();
+    lastResult = importedCsvMetadata.value("resultMetrics").toObject();
+    const auto warnings = importedCsvMetadata.value("warnings");
+    if (warnings.isArray()) lastResult["warnings"] = warnings;
+    lastResult["points"] = std::move(calculation.points);
+    showStoredResult(false);
+    metricsLabel->setText("Результат открыт из CSV. " + metricsLabel->text());
+    csvErrors->setPlainText("Результат расчёта открыт на вкладке «Расчёт и график»");
+    calculationViews->setCurrentIndex(0);
+    tabs->setCurrentWidget(calculationViews);
 }
 
 void Window::importCsv() {
-    if (csvTable->rowCount() == 0) {
-        error("Сначала откройте CSV");
+    if (!csvReady) {
+        error("Сначала откройте корректный CSV экспериментальной серии");
         return;
     }
     try {
-        auto k = kind->currentData().toString();
-        auto type = k == "FREQUENCY"    ? med::Kind::Frequency
-                    : k == "BIAS_FIELD" ? med::Kind::BiasField
-                                        : med::Kind::LayerCount;
+        const auto k = kind->currentData().toString();
+        const auto type = seriesKind(k);
+        const auto argumentUnit = xUnit->currentText().toStdString();
+        const auto coefficientUnit = alphaUnit->currentText().toStdString();
+        const auto sample = importSample->currentData().toInt();
         std::vector<med::Point> p;
         QStringList errs;
+        std::map<double, int> physicalRows;
         for (int i = 0; i < csvTable->rowCount(); ++i) {
-            QString sx = csvTable->item(i, 1)->text().trimmed(), sy = csvTable->item(i, 2)->text().trimmed();
-            if (i == 0 && (sx.compare("x", Qt::CaseInsensitive) == 0 || sx.startsWith("x_"))) continue;
+            const auto sx = csvTable->item(i, 1)->text().trimmed();
+            const auto sy = csvTable->item(i, 2)->text().trimmed();
+            if (i == 0 && (sx.compare("x", Qt::CaseInsensitive) == 0 || sx == "x_si" || sx == "x_original")
+                && (sy.compare("alpha", Qt::CaseInsensitive) == 0 || sy == "alpha_si" || sy == "alpha_original"))
+                continue;
+            const int row = csvTable->item(i, 0)->data(Qt::UserRole).toInt();
+            const auto diagnose = [&](const QString& field, const QString& reason) {
+                errs << QString("Строка %1: поле %2. %3").arg(row).arg(field, reason);
+            };
             bool okX = false, okY = false;
-            double x = sx.toDouble(&okX), y = sy.toDouble(&okY);
-            if (!okX || !okY || !std::isfinite(x) || !std::isfinite(y)) {
-                errs << QString("Строка %1: поле x или alpha, INVALID_VALUE").arg(i + 1);
+            const double x = sx.toDouble(&okX);
+            const double y = sy.toDouble(&okY);
+            if (!okX || !std::isfinite(x)) diagnose("x", "ожидается конечное число");
+            if (!okY || !std::isfinite(y)) diagnose("alpha", "ожидается конечное число");
+            if (!okX || !okY || !std::isfinite(x) || !std::isfinite(y)) continue;
+            const double convertedX = med::xToSi(x, type, argumentUnit);
+            const double convertedY = med::alphaToSi(y, coefficientUnit);
+            if (!std::isfinite(convertedX) || (type == med::Kind::Frequency && convertedX <= 0)
+                || (type == med::Kind::LayerCount && (convertedX < 1 || std::floor(convertedX) != convertedX))) {
+                diagnose("x", type == med::Kind::LayerCount ? "N должно быть положительным целым числом"
+                                                           : "недопустимое значение аргумента в СИ");
                 continue;
             }
-            try {
-                p.push_back({med::xToSi(x, type, xUnit->currentText().toStdString()),
-                             med::alphaToSi(y, alphaUnit->currentText().toStdString()),
-                             importSample->currentData().toInt()});
-            } catch (const std::exception& e) {
-                errs << QString("Строка %1: %2").arg(i + 1).arg(e.what());
+            if (!std::isfinite(convertedY)) {
+                diagnose("alpha", "значение в СИ вышло за пределы диапазона");
+                continue;
             }
+            const auto [first, inserted] = physicalRows.emplace(convertedX, row);
+            if (!inserted) {
+                diagnose("x", QString("аргумент уже указан в строке %1").arg(first->second));
+                continue;
+            }
+            p.push_back({convertedX, convertedY, sample});
         }
-        std::sort(p.begin(), p.end(), [](auto a, auto b) { return a.x < b.x; });
-        for (size_t i = 1; i < p.size(); ++i)
-            if (p[i].x == p[i - 1].x) errs << QString("Строка %1: DUPLICATE_ARGUMENT").arg(i + 1);
+        std::sort(p.begin(), p.end(), [](const auto& a, const auto& b) { return a.x < b.x; });
         if (!errs.isEmpty()) {
             csvErrors->setPlainText(errs.join('\n'));
             error("Ошибки импорта: публикация заблокирована");
@@ -416,7 +408,8 @@ void Window::importCsv() {
         csvErrors->setPlainText(
             QString("Серия опубликована. RevisionId=%1, точек=%2. Хранение в СИ.").arg(id).arg(p.size()));
         refresh();
-        tabs->setCurrentIndex(2);
+        calculationViews->setCurrentIndex(0);
+        tabs->setCurrentWidget(calculationViews);
         status("Серия опубликована");
     } catch (const std::exception& e) {
         error(e.what());
@@ -478,192 +471,176 @@ void Window::buildCalculate() {
     top->addWidget(controls);
     top->addWidget(right, 1);
     l->addLayout(top);
-    tabs->addTab(root, "3. Расчёт и график");
+    calculationViews = new QStackedWidget;
+    calculationViews->addWidget(root);
+    auto* comparisonView = buildComparison();
+    calculationViews->addWidget(comparisonView);
+    tabs->addTab(calculationViews, "3. Расчёт и график");
+
+    connect(compare, &QPushButton::clicked, this, [this, comparisonView] {
+        const auto index = comparisonFirst->findData(seriesSelect->currentData().toInt());
+        if (index >= 0) comparisonFirst->setCurrentIndex(index);
+        if (comparisonSecond->count() > 1 && comparisonSecond->currentData() == comparisonFirst->currentData())
+            comparisonSecond->setCurrentIndex(comparisonSecond->currentIndex() == 0 ? 1 : 0);
+        calculationViews->setCurrentWidget(comparisonView);
+    });
     connect(seriesSelect, &QComboBox::currentIndexChanged, this, [this](int) {
         int id = seriesSelect->currentData().toInt();
         if (!id) return;
         try {
-            auto p = store.points(id);
-            rangeA->setValue(p.front().x);
-            rangeB->setValue(p.back().x);
-            plot->showData(p,
-                           {},
-                           axisTitle([&] {
-                               auto ss = store.series();
-                               auto it =
-                                   std::find_if(ss.begin(), ss.end(), [id](const SeriesCard& s) { return s.id == id; });
-                               return it == ss.end() ? QString("FREQUENCY") : it->kind;
-                           }()),
-                           false);
+            const auto points = store.points(id);
+            if (points.empty()) return;
+            rangeA->setValue(points.front().x);
+            rangeB->setValue(points.back().x);
+            const auto series = store.series();
+            const auto selected = std::find_if(series.begin(), series.end(),
+                                               [id](const SeriesCard& card) { return card.id == id; });
+            if (selected == series.end()) return;
+            clearCalculation();
+            resultsTable->setHorizontalHeaderItem(0, new QTableWidgetItem(axisTitle(selected->kind)));
+            plot->showData(points, {}, axisTitle(selected->kind), false, selected->kind == "LAYER_COUNT");
         } catch (...) {}
     });
     connect(run, &QPushButton::clicked, this, [this] { calculate(); });
-    connect(stop, &QPushButton::clicked, this, [this] {
-        cancel = true;
+    stop->setEnabled(false);
+    connect(stop, &QPushButton::clicked, this, [this, stop] {
+        modeling.cancel();
+        stop->setEnabled(false);
         status("Отмена запрошена");
+    });
+    const auto enableControls = [this, run, stop](bool busy) {
+        run->setEnabled(!busy);
+        stop->setEnabled(busy);
+        seriesSelect->setEnabled(!busy);
+    };
+    connect(&modeling, &ModelingService::started, this, [this, enableControls] {
+        enableControls(true);
+        progress->setValue(0);
+        status("Расчёт");
+    });
+    connect(&modeling, &ModelingService::progressChanged, progress, &QProgressBar::setValue);
+    connect(&modeling, &ModelingService::completed, this, [this, enableControls](const CalculationRun& result) {
+        enableControls(false);
+        finishCalculation(result);
+    });
+    connect(&modeling, &ModelingService::failed, this, [this, enableControls](const QString& message) {
+        enableControls(false);
+        error(message);
+    });
+    connect(&modeling, &ModelingService::cancelled, this, [this, enableControls] {
+        enableControls(false);
+        status("Расчёт отменён");
     });
     connect(save, &QPushButton::clicked, this, [this] { saveStudy(); });
     connect(exportData, &QPushButton::clicked, this, [this] { exportCsv(); });
-    connect(exportPng, &QPushButton::clicked, this, [this] {
-        auto f = QFileDialog::getSaveFileName(this, "График PNG", {}, "PNG (*.png)");
-        if (f.isEmpty()) return;
-        try {
-            plot->savePng(f);
-            status("PNG сохранён");
-        } catch (const std::exception& e) {
-            error(e.what());
-        }
-    });
-    connect(compare, &QPushButton::clicked, this, [this] { compareSeries(); });
+    connect(exportPng, &QPushButton::clicked, this, [this] { exportPlot(plot); });
 }
 
 void Window::calculate() {
-    if (calcThread) {
-        error("Расчёт уже выполняется");
-        return;
-    }
-    int id = seriesSelect->currentData().toInt();
-    if (!id) {
-        error("Нет опубликованной серии");
-        return;
-    }
+    if (modeling.isRunning()) return;
+    clearCalculation();
+    med::Request request;
+    request.from = rangeA->value();
+    request.to = rangeB->value();
+    request.count = gridCount->value();
+    request.single = singlePoint->isChecked();
+    request.logarithmic = logGrid->isChecked();
+    request.voltage = calcVoltage->isChecked();
     try {
-        auto ss = store.series();
-        auto it = std::find_if(ss.begin(), ss.end(), [id](const SeriesCard& s) { return s.id == id; });
-        if (it == ss.end()) throw std::runtime_error("Версия недоступна");
-        runSeries = *it;
-        runSource = store.points(id);
-        auto k = runSeries.kind == "FREQUENCY"    ? med::Kind::Frequency
-                 : runSeries.kind == "BIAS_FIELD" ? med::Kind::BiasField
-                                                  : med::Kind::LayerCount;
-        if (k == med::Kind::LayerCount && !singlePoint->isChecked())
-            throw std::runtime_error("Для серии N выберите одну точку и существующее целое N");
-        med::Request req;
-        req.from = rangeA->value();
-        req.to = rangeB->value();
-        req.count = gridCount->value();
-        req.single = singlePoint->isChecked();
-        req.logarithmic = logGrid->isChecked();
-        req.voltage = calcVoltage->isChecked();
-        req.thicknessM = runSeries.thicknessM;
-        req.acFieldAm = runSeries.acFieldAm;
-        if (req.voltage && !runSeries.fieldKnown)
-            throw std::runtime_error("VOLTAGE_UNAVAILABLE: Hпер неизвестно. Отредактируйте метаданные новой серии");
-        if (req.voltage && runSeries.signal == "unknown")
-            throw std::runtime_error("VOLTAGE_UNAVAILABLE: тип сигнала (peak/rms) не установлен");
-        QJsonArray src;
-        for (auto p : runSource) src.append(QJsonArray{p.x, p.alpha, p.layerSampleId});
-        lastSnapshot = {{"formatVersion", 1},
-                        {"revisionId", id},
-                        {"hash", runSeries.hash},
-                        {"source", runSeries.source},
-                        {"kind", runSeries.kind},
-                        {"origin", runSeries.origin},
-                        {"signal", runSeries.signal},
-                        {"conditions", runSeries.conditions},
-                        {"sampleVersionId", runSeries.sampleId},
-                        {"xUnit", runSeries.xUnit},
-                        {"alphaUnit", runSeries.alphaUnit},
-                        {"modelCode", "piecewise_linear"},
-                        {"modelVersion", "1.0"},
-                        {"appVersion", "0.1"},
-                        {"createdUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
-                        {"thicknessM", runSeries.thicknessM},
-                        {"acFieldAm", runSeries.acFieldAm},
-                        {"request",
-                         QJsonObject{{"a", req.from},
-                                     {"b", req.to},
-                                     {"count", req.count},
-                                     {"single", req.single},
-                                     {"log", req.logarithmic},
-                                     {"voltage", req.voltage}}},
-                        {"sourcePoints", src}};
-        saveKey = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        lastResult = {};
-        cancel = false;
-        progress->setValue(0);
-        status("Расчёт");
-        auto points = runSource;
-        calcThread = QThread::create([this, points, k, req] {
-            try {
-                auto res = med::calculate(points, k, req, &cancel, [this](int done, int total) {
-                    QMetaObject::invokeMethod(
-                        this,
-                        [this, done, total] { progress->setValue(done * 100 / total); },
-                        Qt::QueuedConnection);
-                });
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, res = std::move(res)]() mutable {
-                        if (!cancel)
-                            finishCalculation(std::move(res));
-                        else
-                            status("Отменено");
-                    },
-                    Qt::QueuedConnection);
-            } catch (const std::exception& e) {
-                QString what = e.what();
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, what] {
-                        if (what != "CANCELLED")
-                            error(what);
-                        else
-                            status("Отменено");
-                    },
-                    Qt::QueuedConnection);
-            }
-        });
-        connect(calcThread, &QThread::finished, this, [this] {
-            auto* thread = calcThread;
-            calcThread = nullptr;
-            thread->deleteLater();
-        });
-        calcThread->start();
+        modeling.start(seriesSelect->currentData().toInt(), request);
     } catch (const std::exception& e) {
         error(e.what());
     }
 }
 
-void Window::finishCalculation(med::Result result) {
-    runResult = std::move(result);
-    runPoints = runResult.points;
-    QJsonArray pts;
-    resultsTable->setRowCount(std::min(500, int(runPoints.size())));
-    for (int i = 0; i < int(runPoints.size()); ++i) {
-        QJsonArray p{runPoints[i].x, runPoints[i].alpha};
-        if (!runResult.voltage.empty())
-            p.append(runResult.voltage[i]);
-        else
-            p.append(QJsonValue::Null);
-        pts.append(p);
-        if (i < 500) {
-            resultsTable->setItem(i, 0, new QTableWidgetItem(QString::number(runPoints[i].x, 'g', 12)));
-            resultsTable->setItem(i, 1, new QTableWidgetItem(QString::number(runPoints[i].alpha, 'g', 12)));
-            resultsTable->setItem(
-                i,
-                2,
-                new QTableWidgetItem(runResult.voltage.empty() ? "—" : QString::number(runResult.voltage[i], 'g', 12)));
+void Window::clearCalculation() {
+    lastSnapshot = {};
+    lastResult = {};
+    importedCsvMetadata = {};
+    saveKey.clear();
+    resultsTable->setRowCount(0);
+    metricsLabel->setText("Максимум и добротность появятся после расчёта");
+    metricsLabel->setToolTip({});
+    progress->setValue(0);
+    plot->showData({}, {}, "Аргумент", false);
+}
+
+void Window::finishCalculation(const CalculationRun& run) {
+    const auto& result = run.result;
+    QJsonArray points;
+    for (size_t i = 0; i < result.points.size(); ++i) {
+        const auto& point = result.points[i];
+        const auto voltage = result.voltage.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(result.voltage[i]);
+        points.append(QJsonArray{point.x, point.alpha, voltage});
+    }
+    lastSnapshot = run.snapshot;
+    lastResult = {{"points", points}, {"maximum", result.maximum.alpha}, {"maximumX", result.maximum.x},
+                  {"qDiagnostic", QString::fromStdString(result.qDiagnostic)}};
+    if (result.q) lastResult["q"] = *result.q;
+    if (!result.voltage.empty()) lastResult["warnings"] = QJsonArray{"Оценка по линейному предположению"};
+    saveKey = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    showStoredResult(true);
+}
+
+void Window::showStoredResult(bool includeSource) {
+    const auto kind = lastSnapshot.value("kind").toString();
+    const auto rows = lastResult.value("points").toArray();
+    const auto visibleCount = std::min<qsizetype>(500, rows.size());
+    resultsTable->setRowCount(int(visibleCount));
+    resultsTable->setHorizontalHeaderItem(0, new QTableWidgetItem(axisTitle(kind)));
+    std::vector<med::Point> calculated, original;
+    calculated.reserve(rows.size());
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        const auto row = rows[i].toArray();
+        calculated.push_back({row[0].toDouble(), row[1].toDouble()});
+        if (i < visibleCount) {
+            for (int col = 0; col < 3; ++col) {
+                const auto value = row.at(col);
+                resultsTable->setItem(int(i), col, new QTableWidgetItem(
+                    value.isDouble() ? QString::number(value.toDouble(), 'g', 12) : QString("—")));
+            }
         }
     }
-    lastResult = {{"points", pts},
-                  {"maximum", runResult.maximum.alpha},
-                  {"maximumX", runResult.maximum.x},
-                  {"qDiagnostic", QString::fromStdString(runResult.qDiagnostic)}};
-    if (runResult.q) lastResult["q"] = *runResult.q;
-    plot->showData(runSource, runPoints, axisTitle(runSeries.kind), logGrid->isChecked());
-    metricsLabel->setText(QString("Максимум: αE=%1 В/А при x=%2. %3. %4")
-                              .arg(runResult.maximum.alpha, 0, 'g', 8)
-                              .arg(runResult.maximum.x, 0, 'g', 8)
-                              .arg(runResult.q ? "Q=" + QString::number(*runResult.q, 'g', 8)
-                                               : QString::fromStdString(runResult.qDiagnostic))
-                              .arg(runSeries.conditions));
-    status(QString("Готово: %1 точек (таблица показывает первые 500)").arg(runPoints.size()));
+    if (includeSource) {
+        for (const auto value : lastSnapshot.value("sourcePoints").toArray()) {
+            const auto row = value.toArray();
+            original.push_back({row[0].toDouble(), row[1].toDouble()});
+        }
+    }
+
+    QStringList details;
+    const auto maximum = lastResult.value("maximum");
+    const auto maximumX = lastResult.value("maximumX");
+    if (maximum.isDouble()) {
+        auto text = QString("Максимум: αE=%1 В/А").arg(maximum.toDouble(), 0, 'g', 8);
+        if (maximumX.isDouble()) text += QString(" при x=%1").arg(maximumX.toDouble(), 0, 'g', 8);
+        details << text;
+    }
+    const auto q = lastResult.value("q");
+    if (q.isDouble()) details << QString("Q=%1").arg(q.toDouble(), 0, 'g', 8);
+    else if (const auto diagnostic = lastResult.value("qDiagnostic").toString(); !diagnostic.isEmpty())
+        details << diagnostic;
+    if (const auto conditions = lastSnapshot.value("conditions").toString(); !conditions.isEmpty())
+        details << conditions;
+    for (const auto warning : lastResult.value("warnings").toArray()) {
+        const auto message = warning.toString();
+        if (!message.isEmpty() && !details.contains(message)) details << message;
+    }
+    metricsLabel->setText(details.join(". "));
+    metricsLabel->setToolTip(QString::fromUtf8(QJsonDocument(lastSnapshot).toJson(QJsonDocument::Indented)));
+    const bool logarithmic = lastSnapshot.value("request").toObject().value("log").toBool();
+    plot->showData(std::move(original), std::move(calculated), axisTitle(kind), logarithmic, kind == "LAYER_COUNT");
+    const auto total = QString("Готово: %1 точек").arg(rows.size());
+    status(rows.size() > visibleCount ? total + " (в таблице первые 500)" : total);
 }
 
 void Window::saveStudy() {
     if (lastResult.isEmpty()) {
         error("Сначала выполните расчёт");
+        return;
+    }
+    if (saveKey.isEmpty()) {
+        error("Для записи нового исследования выполните расчёт");
         return;
     }
     bool ok = false;
@@ -684,76 +661,164 @@ void Window::exportCsv() {
         error("Нет расчёта");
         return;
     }
-    QString file = QFileDialog::getSaveFileName(this, "Экспорт расчёта", {}, "CSV (*.csv)");
+    const auto file = QFileDialog::getSaveFileName(this, "Экспорт расчёта", {}, "CSV (*.csv)");
     if (file.isEmpty()) return;
-    QFile f(file);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        error("Нельзя записать CSV");
-        return;
+    auto metadata = importedCsvMetadata;
+    auto metrics = lastResult;
+    const auto points = metrics.take("points").toArray();
+    const auto warnings = metrics.take("warnings").toArray();
+    metadata["origin"] = "calculated";
+    metadata["snapshot"] = lastSnapshot;
+    metadata["resultMetrics"] = metrics;
+    if (!warnings.isEmpty() || !metadata.contains("warnings")) metadata["warnings"] = warnings;
+    try {
+        writeCalculationCsv(file, {metadata, points});
+        status("CSV экспортирован");
+    } catch (const std::exception& e) {
+        error(QString::fromUtf8(e.what()));
     }
-    QTextStream out(&f);
-    out.setEncoding(QStringConverter::Utf8);
-    out << "AS_MED;1;calculation\n";
-    QString metadata = QString::fromUtf8(
-        QJsonDocument(
-            QJsonObject{
-                {"snapshot", lastSnapshot},
-                {"resultMetrics", QJsonObject{{"maximum", lastResult.value("maximum")}, {"q", lastResult.value("q")}}}})
-            .toJson(QJsonDocument::Compact));
-    metadata.replace('"', "\"\"");
-    out << "metadata;\"" << metadata << "\"\n";
-    out << "x_si;alpha_si;voltage_v\n";
-    for (auto v : lastResult.value("points").toArray()) {
-        auto p = v.toArray();
-        out << QString::number(p[0].toDouble(), 'g', 17) << ';' << QString::number(p[1].toDouble(), 'g', 17) << ';'
-            << (p[2].isNull() ? "" : QString::number(p[2].toDouble(), 'g', 17)) << '\n';
-    }
-    status("CSV экспортирован");
+}
+
+QWidget* Window::buildComparison() {
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    auto* inputs = new QFormLayout;
+    comparisonFirst = new QComboBox;
+    comparisonSecond = new QComboBox;
+    inputs->addRow("Первая серия", comparisonFirst);
+    inputs->addRow("Вторая серия", comparisonSecond);
+    layout->addLayout(inputs);
+
+    auto* actions = new QHBoxLayout;
+    auto* back = new QPushButton("К расчёту");
+    auto* compare = new QPushButton("Сравнить");
+    comparisonLog = new QCheckBox("Логарифмическая шкала X");
+    comparisonCsv = new QPushButton("Экспорт сравнения в CSV");
+    comparisonPng = new QPushButton("Экспорт графика в PNG");
+    actions->addWidget(back);
+    actions->addWidget(compare);
+    actions->addWidget(comparisonLog);
+    actions->addStretch();
+    actions->addWidget(comparisonCsv);
+    actions->addWidget(comparisonPng);
+    layout->addLayout(actions);
+
+    comparisonPlot = new Plot;
+    comparisonInfo = new QLabel;
+    comparisonInfo->setTextFormat(Qt::PlainText);
+    comparisonInfo->setWordWrap(true);
+    layout->addWidget(comparisonPlot, 1);
+    layout->addWidget(comparisonInfo);
+    clearComparison();
+    connect(back, &QPushButton::clicked, this, [this] { calculationViews->setCurrentIndex(0); });
+
+    connect(comparisonFirst, &QComboBox::currentIndexChanged, this, &Window::clearComparison);
+    connect(comparisonSecond, &QComboBox::currentIndexChanged, this, &Window::clearComparison);
+    connect(compare, &QPushButton::clicked, this, &Window::compareSeries);
+    connect(comparisonLog, &QCheckBox::toggled, comparisonPlot, &Plot::setLogarithmicScale);
+    connect(comparisonCsv, &QPushButton::clicked, this, &Window::exportComparisonCsv);
+    connect(comparisonPng, &QPushButton::clicked, this, [this] { exportPlot(comparisonPlot); });
+    return page;
+}
+
+void Window::clearComparison() {
+    comparison.reset();
+    comparisonCsv->setEnabled(false);
+    comparisonPng->setEnabled(false);
+    comparisonLog->setEnabled(false);
+    comparisonPlot->showComparison({}, {}, {}, {}, "Аргумент", false);
+    comparisonInfo->clear();
 }
 
 void Window::compareSeries() {
-    auto ss = store.series();
-    if (ss.size() < 2) {
-        error("Для сравнения нужны две серии");
+    clearComparison();
+    const auto firstId = comparisonFirst->currentData().toInt();
+    const auto secondId = comparisonSecond->currentData().toInt();
+    if (!firstId || !secondId || firstId == secondId) {
+        comparisonInfo->setText("Выберите две разные опубликованные серии.");
         return;
     }
-    QStringList items;
-    for (auto s : ss)
-        if (s.id != runSeries.id) items << QString("%1: %2").arg(s.id).arg(s.title);
-    bool ok = false;
-    QString selected = QInputDialog::getItem(this, "Сравнение", "Вторая серия", items, 0, false, &ok);
-    if (!ok || selected.isEmpty()) return;
-    int id = selected.section(':', 0, 0).toInt();
-    auto other = std::find_if(ss.begin(), ss.end(), [id](const SeriesCard& s) { return s.id == id; });
-    if (other == ss.end()) return;
-    if (lastResult.isEmpty()) {
-        error("Сначала рассчитайте первую серию");
-        return;
-    }
-    if (other->kind != runSeries.kind || other->sampleId != runSeries.sampleId
-        || other->conditions != runSeries.conditions || other->signal != runSeries.signal) {
-        error("METRICS_UNAVAILABLE: тип, образец, условия или определение сигнала не совпадают");
-        return;
-    }
-    auto p = store.points(other->id);
-    auto k = other->kind == "FREQUENCY"    ? med::Kind::Frequency
-             : other->kind == "BIAS_FIELD" ? med::Kind::BiasField
-                                           : med::Kind::LayerCount;
-    std::vector<std::pair<double, double>> pairs;
-    for (auto v : runPoints)
-        if (v.x >= p.front().x && v.x <= p.back().x) {
-            try {
-                pairs.push_back({v.alpha, med::interpolate(p, v.x, k)});
-            } catch (...) {}
-        }
+
     try {
-        auto m = med::metrics(pairs);
-        QMessageBox::information(this,
-                                 "Метрики сравнения",
-                                 QString("Совпадающих точек: %1\nRMSE: %2 В/А\nМакс. абсолютная ошибка: %3 В/А")
-                                     .arg(int(pairs.size()))
-                                     .arg(m.rmse, 0, 'g', 9)
-                                     .arg(m.maxAbsoluteError, 0, 'g', 9));
+        const auto series = store.series();
+        const auto first = std::find_if(series.begin(), series.end(),
+                                       [firstId](const SeriesCard& card) { return card.id == firstId; });
+        const auto second = std::find_if(series.begin(), series.end(),
+                                        [secondId](const SeriesCard& card) { return card.id == secondId; });
+        if (first == series.end() || second == series.end())
+            throw std::runtime_error("Одна из выбранных серий больше не доступна");
+        if (first->kind != second->kind)
+            throw std::runtime_error("Виды зависимостей различаются. Выберите две серии одного типа");
+
+        const auto kind = seriesKind(first->kind);
+        auto firstPoints = store.points(firstId);
+        auto secondPoints = store.points(secondId);
+        if (firstPoints.empty() || secondPoints.empty())
+            throw std::runtime_error("В одной из выбранных серий нет точек");
+
+        auto issue = comparisonIssue(*first, *second, kind);
+        if (issue.isEmpty()) {
+            try {
+                auto result = med::compare(firstPoints, secondPoints, kind);
+                firstPoints.clear();
+                secondPoints.clear();
+                for (const auto& point : result.points) {
+                    firstPoints.push_back({point.x, point.first});
+                    secondPoints.push_back({point.x, point.second});
+                }
+                comparison = SeriesComparison{*first, *second, std::move(result)};
+            } catch (const std::exception& e) {
+                issue = QString::fromUtf8(e.what());
+            }
+        }
+
+        const auto name = [](const SeriesCard& card) { return QString("#%1 · %2").arg(card.id).arg(card.title); };
+        comparisonPlot->showComparison(std::move(firstPoints), std::move(secondPoints), name(*first), name(*second),
+                                       axisTitle(first->kind), kind == med::Kind::LayerCount);
+        const auto canUseLog = comparisonPlot->supportsLogarithmicScale();
+        comparisonLog->setEnabled(canUseLog);
+        if (!canUseLog) comparisonLog->setChecked(false);
+        comparisonLog->setToolTip(canUseLog ? QString() : "Логарифмическая шкала доступна для положительных частот или полей");
+        comparisonPlot->setLogarithmicScale(canUseLog && comparisonLog->isChecked());
+        comparisonPng->setEnabled(true);
+        if (!comparison) {
+            comparisonInfo->setText("Метрики недоступны. " + issue);
+            return;
+        }
+
+        const auto& result = comparison->result;
+        comparisonInfo->setText(QString("RMSE: %1 В/А    Максимальная абсолютная ошибка: %2 В/А    Сопоставлено точек: %3")
+                                    .arg(result.errors.rmse, 0, 'g', 8)
+                                    .arg(result.errors.maxAbsoluteError, 0, 'g', 8)
+                                    .arg(result.points.size()));
+        comparisonCsv->setEnabled(true);
+    } catch (const std::exception& e) {
+        comparisonInfo->setText("Сравнение недоступно. " + QString::fromUtf8(e.what()));
+    }
+}
+
+void Window::exportComparisonCsv() {
+    if (!comparison) return;
+    const auto file = QFileDialog::getSaveFileName(this, "Экспорт сравнения", {}, "CSV (*.csv)");
+    if (file.isEmpty()) return;
+    try {
+        writeComparisonCsv(file, *comparison);
+        status("Сравнение экспортировано в CSV");
+    } catch (const std::exception& e) {
+        error(e.what());
+    }
+}
+
+void Window::exportPlot(Plot* chart) {
+    if (!chart->hasData()) {
+        error("Нет данных для сохранения графика");
+        return;
+    }
+    const auto file = QFileDialog::getSaveFileName(this, "График PNG", {}, "PNG (*.png)");
+    if (file.isEmpty()) return;
+    try {
+        chart->savePng(file);
+        status("PNG сохранён");
     } catch (const std::exception& e) {
         error(e.what());
     }
@@ -770,27 +835,48 @@ void Window::buildHistory() {
     studyInfo->setReadOnly(true);
     auto* buttons = new QHBoxLayout;
     auto* open = new QPushButton("Открыть снимок и результат");
+    auto* openGraph = new QPushButton("Показать график");
     auto* backup = new QPushButton("Резервная копия");
     auto* restore = new QPushButton("Восстановить БД");
     buttons->addWidget(open);
+    buttons->addWidget(openGraph);
     buttons->addWidget(backup);
     buttons->addWidget(restore);
     l->addWidget(historyTable);
     l->addLayout(buttons);
     l->addWidget(studyInfo);
     tabs->addTab(root, "4. История и копии");
-    connect(open, &QPushButton::clicked, this, [this] {
-        int row = historyTable->currentRow();
+    const auto openStudy = [this](bool chart) {
+        const auto row = historyTable->currentRow();
         if (row < 0) return;
-        int id = historyTable->item(row, 0)->text().toInt();
-        for (auto s : store.studies())
-            if (s.id == id) {
-                auto obj = QJsonObject{{"snapshot", QJsonDocument::fromJson(s.snapshot.toUtf8()).object()},
-                                       {"result", QJsonDocument::fromJson(s.result.toUtf8()).object()}};
-                studyInfo->setPlainText(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented)));
+        const auto id = historyTable->item(row, 0)->text().toInt();
+        try {
+            for (const auto& study : store.studies()) {
+                if (study.id != id) continue;
+                const auto snapshot = QJsonDocument::fromJson(study.snapshot.toUtf8()).object();
+                const auto result = QJsonDocument::fromJson(study.result.toUtf8()).object();
+                if (!chart) {
+                    const QJsonObject details{{"snapshot", snapshot}, {"result", result}};
+                    studyInfo->setPlainText(QString::fromUtf8(QJsonDocument(details).toJson(QJsonDocument::Indented)));
+                } else {
+                    if (modeling.isRunning()) throw std::runtime_error("Дождитесь завершения текущего расчёта");
+                    if (result.value("points").toArray().isEmpty()) throw std::runtime_error("Нет сохранённых точек");
+                    clearCalculation();
+                    lastSnapshot = snapshot;
+                    lastResult = result;
+                    showStoredResult(true);
+                    metricsLabel->setText("Из истории: " + study.name + ". " + metricsLabel->text());
+                    calculationViews->setCurrentIndex(0);
+                    tabs->setCurrentWidget(calculationViews);
+                }
                 break;
             }
-    });
+        } catch (const std::exception& e) {
+            error(QString::fromUtf8(e.what()));
+        }
+    };
+    connect(open, &QPushButton::clicked, this, [openStudy] { openStudy(false); });
+    connect(openGraph, &QPushButton::clicked, this, [openStudy] { openStudy(true); });
     connect(backup, &QPushButton::clicked, this, [this] {
         QString p = QFileDialog::getSaveFileName(this, "Создать резервную копию", {}, "SQLite (*.sqlite)");
         if (p.isEmpty()) return;
@@ -802,13 +888,23 @@ void Window::buildHistory() {
         }
     });
     connect(restore, &QPushButton::clicked, this, [this] {
+        if (modeling.isRunning()) {
+            error("Дождитесь завершения или отмените текущий расчёт");
+            return;
+        }
         if (QMessageBox::question(this, "Подтверждение", "Заменить рабочую БД резервной копией?") != QMessageBox::Yes)
             return;
         QString p = QFileDialog::getOpenFileName(this, "Выберите копию", {}, "SQLite (*.sqlite);;Все файлы (*)");
         if (p.isEmpty()) return;
         try {
             store.restore(p);
-            refresh();
+            clearCalculation();
+            clearComparison();
+            csvReady = false;
+            csvTable->setRowCount(0);
+            csvErrors->clear();
+            studyInfo->clear();
+            refresh(true);
             status("БД восстановлена. Страховочная копия: *.pre_restore");
         } catch (const std::exception& e) {
             error(e.what());
@@ -816,7 +912,7 @@ void Window::buildHistory() {
     });
 }
 
-void Window::refresh() {
+void Window::refresh(bool resetRanges) {
     auto refill = [](QComboBox* c, const QVector<QPair<int, QString>>& v) {
         if (!c) return;
         int prev = c->currentData().toInt();
@@ -827,24 +923,33 @@ void Window::refresh() {
         if (idx >= 0) c->setCurrentIndex(idx);
         c->blockSignals(false);
     };
-    refill(materialSelect, store.materials());
+    const auto materials = store.materials();
+    refill(materialCard, materials);
+    refill(materialSelect, materials);
     refill(sampleSelect, store.samples());
     refill(importSample, store.samples());
-    if (seriesSelect) {
-        int prev = seriesSelect->currentData().toInt();
-        seriesSelect->blockSignals(true);
-        seriesSelect->clear();
-        for (auto s : store.series())
-            seriesSelect->addItem(QString("#%1 · %2 · %3").arg(s.id).arg(s.title).arg(s.kind), s.id);
-        int idx = seriesSelect->findData(prev);
-        if (idx >= 0) seriesSelect->setCurrentIndex(idx);
-        seriesSelect->blockSignals(false);
-        if (seriesSelect->count()) {
-            auto p = store.points(seriesSelect->currentData().toInt());
-            rangeA->setValue(p.front().x);
-            rangeB->setValue(p.back().x);
+    const auto series = store.series();
+    const auto refillSeries = [&series](QComboBox* combo, int fallback) {
+        const QSignalBlocker blocker(combo);
+        const auto previous = combo->currentData().toInt();
+        combo->clear();
+        for (const auto& card : series)
+            combo->addItem(QString("#%1 · %2 · %3").arg(card.id).arg(card.title).arg(card.kind), card.id);
+        const auto index = combo->findData(previous);
+        if (index >= 0) combo->setCurrentIndex(index);
+        else if (fallback < combo->count()) combo->setCurrentIndex(fallback);
+        return previous != combo->currentData().toInt();
+    };
+    if ((refillSeries(seriesSelect, 0) || resetRanges) && seriesSelect->count()) {
+        const auto points = store.points(seriesSelect->currentData().toInt());
+        if (!points.empty()) {
+            rangeA->setValue(points.front().x);
+            rangeB->setValue(points.back().x);
         }
     }
+    const auto firstChanged = refillSeries(comparisonFirst, 0);
+    const auto secondChanged = refillSeries(comparisonSecond, 1);
+    if (firstChanged || secondChanged) clearComparison();
     if (historyTable) {
         auto studies = store.studies();
         historyTable->setRowCount(studies.size());
