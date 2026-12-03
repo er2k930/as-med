@@ -41,6 +41,8 @@ class Window : public QMainWindow {
     QComboBox *comparisonFirst = nullptr, *comparisonSecond = nullptr;
     Plot* comparisonPlot = nullptr;
     QLabel* comparisonInfo = nullptr;
+    QLabel* comparisonMessage = nullptr;
+    QStackedWidget* comparisonOutput = nullptr;
     QCheckBox* comparisonLog = nullptr;
     QPushButton *comparisonCsv = nullptr, *comparisonPng = nullptr;
     std::optional<SeriesComparison> comparison;
@@ -65,6 +67,7 @@ class Window : public QMainWindow {
     void exportCsv();
     void compareSeries();
     void clearComparison();
+    void showComparisonMessage(const QString& message, bool isError);
     void exportComparisonCsv();
     void exportPlot(Plot* chart);
     void error(const QString& what);

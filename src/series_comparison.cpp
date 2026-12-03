@@ -28,7 +28,9 @@ QString comparisonIssue(const SeriesCard& first, const SeriesCard& second, med::
     };
     if (first.fieldKnown != second.fieldKnown || (first.fieldKnown && !equal(first.acFieldAm, second.acFieldAm)))
         return "Значения переменного поля Hпер различаются или указаны только для одной серии";
-    if (kind != med::Kind::LayerCount && !equal(first.thicknessM, second.thicknessM))
+    if (!first.fieldKnown)
+        return "Значение переменного поля Hпер не подтверждено";
+    if (!equal(first.thicknessM, second.thicknessM))
         return "Толщина пьезослоя для серий различается";
 
     try {

@@ -681,34 +681,52 @@ void Window::exportCsv() {
 
 QWidget* Window::buildComparison() {
     auto* page = new QWidget;
-    auto* layout = new QVBoxLayout(page);
-    auto* inputs = new QFormLayout;
+    auto* layout = new QHBoxLayout(page);
+    auto* controls = new QWidget;
+    controls->setFixedWidth(315);
+    auto* form = new QFormLayout(controls);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setFormAlignment(Qt::AlignTop);
     comparisonFirst = new QComboBox;
     comparisonSecond = new QComboBox;
-    inputs->addRow("Первая серия", comparisonFirst);
-    inputs->addRow("Вторая серия", comparisonSecond);
-    layout->addLayout(inputs);
-
-    auto* actions = new QHBoxLayout;
     auto* back = new QPushButton("К расчёту");
     auto* compare = new QPushButton("Сравнить");
     comparisonLog = new QCheckBox("Логарифмическая шкала X");
     comparisonCsv = new QPushButton("Экспорт сравнения в CSV");
     comparisonPng = new QPushButton("Экспорт графика в PNG");
-    actions->addWidget(back);
-    actions->addWidget(compare);
-    actions->addWidget(comparisonLog);
-    actions->addStretch();
-    actions->addWidget(comparisonCsv);
-    actions->addWidget(comparisonPng);
-    layout->addLayout(actions);
+    form->addRow(back);
+    form->addRow("Первая серия", comparisonFirst);
+    form->addRow("Вторая серия", comparisonSecond);
+    form->addRow(compare);
+    form->addRow(comparisonLog);
+    form->addRow(comparisonCsv);
+    form->addRow(comparisonPng);
+    layout->addWidget(controls, 0, Qt::AlignTop);
 
     comparisonPlot = new Plot;
     comparisonInfo = new QLabel;
     comparisonInfo->setTextFormat(Qt::PlainText);
     comparisonInfo->setWordWrap(true);
-    layout->addWidget(comparisonPlot, 1);
-    layout->addWidget(comparisonInfo);
+    auto* result = new QWidget;
+    auto* resultLayout = new QVBoxLayout(result);
+    resultLayout->setContentsMargins(0, 0, 0, 0);
+    comparisonInfo->setMinimumHeight(comparisonInfo->fontMetrics().lineSpacing());
+    resultLayout->addWidget(comparisonInfo);
+    resultLayout->addWidget(comparisonPlot, 1);
+
+    comparisonMessage = new QLabel;
+    comparisonMessage->setTextFormat(Qt::PlainText);
+    comparisonMessage->setAlignment(Qt::AlignCenter);
+    comparisonMessage->setWordWrap(true);
+    comparisonMessage->setMargin(16);
+    comparisonMessage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+
+    comparisonOutput = new QStackedWidget;
+    comparisonOutput->addWidget(result);
+    comparisonOutput->addWidget(comparisonMessage);
+    layout->addWidget(comparisonOutput, 1);
     clearComparison();
     connect(back, &QPushButton::clicked, this, [this] { calculationViews->setCurrentIndex(0); });
 
@@ -728,6 +746,14 @@ void Window::clearComparison() {
     comparisonLog->setEnabled(false);
     comparisonPlot->showComparison({}, {}, {}, {}, "Аргумент", false);
     comparisonInfo->clear();
+    showComparisonMessage("Выберите две серии и нажмите «Сравнить».", false);
+}
+
+void Window::showComparisonMessage(const QString& message, bool isError) {
+    comparisonMessage->setStyleSheet(isError ? "background-color: #ffffff; color: #b00020; font-weight: bold;"
+                                             : "background-color: #ffffff; color: #4b5563;");
+    comparisonMessage->setText(message);
+    comparisonOutput->setCurrentWidget(comparisonMessage);
 }
 
 void Window::compareSeries() {
@@ -735,7 +761,7 @@ void Window::compareSeries() {
     const auto firstId = comparisonFirst->currentData().toInt();
     const auto secondId = comparisonSecond->currentData().toInt();
     if (!firstId || !secondId || firstId == secondId) {
-        comparisonInfo->setText("Выберите две разные опубликованные серии.");
+        showComparisonMessage("Выберите две разные опубликованные серии.", true);
         return;
     }
 
@@ -751,25 +777,24 @@ void Window::compareSeries() {
             throw std::runtime_error("Виды зависимостей различаются. Выберите две серии одного типа");
 
         const auto kind = seriesKind(first->kind);
-        auto firstPoints = store.points(firstId);
-        auto secondPoints = store.points(secondId);
-        if (firstPoints.empty() || secondPoints.empty())
+        const auto issue = comparisonIssue(*first, *second, kind);
+        if (!issue.isEmpty()) {
+            showComparisonMessage("Сравнение невозможно. " + issue, true);
+            return;
+        }
+
+        const auto firstSource = store.points(firstId);
+        const auto secondSource = store.points(secondId);
+        if (firstSource.empty() || secondSource.empty())
             throw std::runtime_error("В одной из выбранных серий нет точек");
 
-        auto issue = comparisonIssue(*first, *second, kind);
-        if (issue.isEmpty()) {
-            try {
-                auto result = med::compare(firstPoints, secondPoints, kind);
-                firstPoints.clear();
-                secondPoints.clear();
-                for (const auto& point : result.points) {
-                    firstPoints.push_back({point.x, point.first});
-                    secondPoints.push_back({point.x, point.second});
-                }
-                comparison = SeriesComparison{*first, *second, std::move(result)};
-            } catch (const std::exception& e) {
-                issue = QString::fromUtf8(e.what());
-            }
+        auto result = med::compare(firstSource, secondSource, kind);
+        std::vector<med::Point> firstPoints, secondPoints;
+        firstPoints.reserve(result.points.size());
+        secondPoints.reserve(result.points.size());
+        for (const auto& point : result.points) {
+            firstPoints.push_back({point.x, point.first});
+            secondPoints.push_back({point.x, point.second});
         }
 
         const auto name = [](const SeriesCard& card) { return QString("#%1 · %2").arg(card.id).arg(card.title); };
@@ -780,20 +805,16 @@ void Window::compareSeries() {
         if (!canUseLog) comparisonLog->setChecked(false);
         comparisonLog->setToolTip(canUseLog ? QString() : "Логарифмическая шкала доступна для положительных частот или полей");
         comparisonPlot->setLogarithmicScale(canUseLog && comparisonLog->isChecked());
-        comparisonPng->setEnabled(true);
-        if (!comparison) {
-            comparisonInfo->setText("Метрики недоступны. " + issue);
-            return;
-        }
-
-        const auto& result = comparison->result;
         comparisonInfo->setText(QString("RMSE: %1 В/А    Максимальная абсолютная ошибка: %2 В/А    Сопоставлено точек: %3")
                                     .arg(result.errors.rmse, 0, 'g', 8)
                                     .arg(result.errors.maxAbsoluteError, 0, 'g', 8)
                                     .arg(result.points.size()));
+        comparison = SeriesComparison{*first, *second, std::move(result)};
+        comparisonOutput->setCurrentWidget(comparisonPlot->parentWidget());
         comparisonCsv->setEnabled(true);
+        comparisonPng->setEnabled(true);
     } catch (const std::exception& e) {
-        comparisonInfo->setText("Сравнение недоступно. " + QString::fromUtf8(e.what()));
+        showComparisonMessage("Сравнение недоступно. " + QString::fromUtf8(e.what()), true);
     }
 }
 
