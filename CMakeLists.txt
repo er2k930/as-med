@@ -17,6 +17,10 @@ target_compile_features(med_core PUBLIC cxx_std_17)
 add_executable(AS_MED WIN32
     src/main.cpp
     src/window.cpp src/window.hpp
+    src/calculation_csv.cpp src/calculation_csv.hpp
+    src/plot.cpp src/plot.hpp
+    src/series_comparison.cpp src/series_comparison.hpp
+    src/modeling_service.cpp src/modeling_service.hpp
     src/storage.cpp src/storage.hpp
 )
 target_link_libraries(AS_MED PRIVATE med_core Qt6::Widgets Qt6::Sql)

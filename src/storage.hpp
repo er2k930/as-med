@@ -6,6 +6,17 @@
 #include <QString>
 #include <QVector>
 
+struct MaterialCard {
+    QString name, property, unit, source;
+    double value;
+};
+
+struct SampleCard {
+    QString name, clamp;
+    double length, width;
+    QVector<QPair<int, double>> layers;
+};
+
 struct SeriesCard {
     int id = 0;
     QString title, kind, source, xUnit, alphaUnit, origin, signal, conditions, hash;
@@ -13,6 +24,8 @@ struct SeriesCard {
     double thicknessM = 0, acFieldAm = 0;
     bool fieldKnown = false;
 };
+
+med::Kind seriesKind(const QString& kind);
 
 struct StoredStudy {
     int id = 0;
@@ -36,6 +49,8 @@ public:
                      double widthM,
                      const QString& clamp,
                      const QVector<QPair<int, double>>& layers);
+    MaterialCard material(int id) const;
+    SampleCard sample(int versionId) const;
     QVector<QPair<int, QString>> samples() const;
     QVector<QPair<int, QString>> materials() const;
     int importSeries(const SeriesCard& series, const std::vector<med::Point>& points);

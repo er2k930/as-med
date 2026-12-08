@@ -51,8 +51,7 @@ static void validate(const std::vector<Point>& p, Kind kind) {
         throw std::runtime_error("INVALID_VALUE: interpolation needs 2 points");
 }
 
-double interpolate(const std::vector<Point>& p, double x, Kind k) {
-    validate(p, k);
+static double interpolateValidated(const std::vector<Point>& p, double x, Kind k) {
     finite(x);
     if (x < p.front().x || x > p.back().x) throw std::runtime_error("OUT_OF_RANGE: outside published series");
     auto it = std::lower_bound(p.begin(), p.end(), x, [](const Point& a, double b) { return a.x < b; });
@@ -60,6 +59,11 @@ double interpolate(const std::vector<Point>& p, double x, Kind k) {
     if (k == Kind::LayerCount) throw std::runtime_error("POINT_NOT_FOUND: N is missing");
     auto left = std::prev(it);
     return left->alpha + (it->alpha - left->alpha) * (x - left->x) / (it->x - left->x);
+}
+
+double interpolate(const std::vector<Point>& points, double x, Kind kind) {
+    validate(points, kind);
+    return interpolateValidated(points, x, kind);
 }
 
 std::optional<double> qualityFactor(const std::vector<Point>& p, std::string& reason) {
@@ -116,7 +120,7 @@ Result calculate(const std::vector<Point>& p,
     Result out;
     int n = r.single ? 1 : r.count;
     if (n < 1 || n > 1000000 || (!r.single && (n < 2 || r.from >= r.to))
-        || (r.logarithmic && (r.from <= 0 || r.to <= 0)))
+        || (r.logarithmic && (r.from <= 0 || (!r.single && r.to <= 0))))
         throw std::runtime_error("INVALID_GRID");
     if (r.from < p.front().x || (!r.single && r.to > p.back().x) || r.from > p.back().x)
         throw std::runtime_error("OUT_OF_RANGE");
@@ -128,19 +132,20 @@ Result calculate(const std::vector<Point>& p,
         double x = r.single ? r.from
                             : (r.logarithmic ? std::exp(std::log(r.from) + (std::log(r.to) - std::log(r.from)) * t)
                                              : r.from + (r.to - r.from) * t);
+        if (i == 0) x = r.from;
         if (i == n - 1 && !r.single) x = r.to;
-        double y = interpolate(p, x, k);
+        double y = interpolateValidated(p, x, k);
         out.points.push_back({x, y, 0});
         if (r.voltage) out.voltage.push_back(std::abs(y) * r.thicknessM * r.acFieldAm);
         if (progress && (i % 256 == 0 || i + 1 == n)) progress(i + 1, n);
     }
     double a = r.from, b = r.single ? r.from : r.to;
-    out.maximum = {a, interpolate(p, a, k), 0};
+    out.maximum = {a, interpolateValidated(p, a, k), 0};
     out.hasMaximum = true;
     auto upd = [&](Point v) {
         if (v.alpha > out.maximum.alpha || (v.alpha == out.maximum.alpha && v.x < out.maximum.x)) out.maximum = v;
     };
-    upd({b, interpolate(p, b, k), 0});
+    upd({b, interpolateValidated(p, b, k), 0});
     for (auto v : p)
         if (v.x >= a && v.x <= b) upd(v);
     if (k == Kind::Frequency) out.q = qualityFactor(p, out.qDiagnostic);
@@ -149,14 +154,60 @@ Result calculate(const std::vector<Point>& p,
 
 Metrics metrics(const std::vector<std::pair<double, double>>& pairs) {
     if (pairs.empty()) throw std::runtime_error("METRICS_UNAVAILABLE: no aligned pairs");
-    double sum = 0, mx = 0;
+    long double norm = 0;
+    double maximum = 0;
     for (auto [a, b] : pairs) {
         finite(a);
         finite(b);
-        double d = std::abs(a - b);
-        sum += d * d;
-        mx = std::max(mx, d);
+        const double difference = std::abs(a - b);
+        finite(difference);
+        norm = std::hypot(norm, static_cast<long double>(difference));
+        maximum = std::max(maximum, difference);
     }
-    return {std::sqrt(sum / pairs.size()), mx};
+    return {static_cast<double>(norm / std::sqrt(static_cast<long double>(pairs.size()))), maximum};
+}
+
+Comparison compare(const std::vector<Point>& first, const std::vector<Point>& second, Kind kind) {
+    validate(first, kind);
+    validate(second, kind);
+    Comparison result;
+    if (kind == Kind::LayerCount) {
+        auto a = first.begin();
+        auto b = second.begin();
+        while (a != first.end() && b != second.end()) {
+            if (a->x < b->x) ++a;
+            else if (b->x < a->x) ++b;
+            else {
+                if (a->layerSampleId <= 0 || a->layerSampleId != b->layerSampleId)
+                    throw std::runtime_error("При одинаковом N образцы различаются или не указаны");
+                result.points.push_back({a->x, a->alpha, b->alpha});
+                ++a;
+                ++b;
+            }
+        }
+    } else {
+        const double low = std::max(first.front().x, second.front().x);
+        const double high = std::min(first.back().x, second.back().x);
+        if (low > high) throw std::runtime_error("Диапазоны аргументов не пересекаются");
+        std::vector<double> arguments;
+        arguments.reserve(first.size() + second.size());
+        for (const auto* series : {&first, &second}) {
+            for (const auto& point : *series) {
+                if (point.x > high) break;
+                if (point.x >= low) arguments.push_back(point.x);
+            }
+        }
+        std::sort(arguments.begin(), arguments.end());
+        arguments.erase(std::unique(arguments.begin(), arguments.end()), arguments.end());
+        result.points.reserve(arguments.size());
+        for (double x : arguments)
+            result.points.push_back({x, interpolateValidated(first, x, kind), interpolateValidated(second, x, kind)});
+    }
+    if (result.points.empty()) throw std::runtime_error("Нет общих целых значений числа слоёв N");
+    std::vector<std::pair<double, double>> pairs;
+    pairs.reserve(result.points.size());
+    for (const auto& point : result.points) pairs.emplace_back(point.first, point.second);
+    result.errors = metrics(pairs);
+    return result;
 }
 } // namespace med
