@@ -34,11 +34,12 @@ class Window : public QMainWindow {
     QDoubleSpinBox *thickness = nullptr, *acField = nullptr, *rangeA = nullptr, *rangeB = nullptr;
     QSpinBox* gridCount = nullptr;
     QCheckBox *fieldKnown = nullptr, *logGrid = nullptr, *singlePoint = nullptr, *calcVoltage = nullptr;
-    QTableWidget *csvTable = nullptr, *resultsTable = nullptr, *historyTable = nullptr;
+    QTableWidget *csvTable = nullptr, *resultsTable = nullptr, *historyTable = nullptr, *historyPointsTable = nullptr;
     QPlainTextEdit *csvErrors = nullptr, *studyInfo = nullptr;
     QLabel *state = nullptr, *metricsLabel = nullptr;
     QProgressBar* progress = nullptr;
     Plot* plot = nullptr;
+    Plot* historyPlot = nullptr;
     QComboBox *comparisonFirst = nullptr, *comparisonSecond = nullptr;
     Plot* comparisonPlot = nullptr;
     QLabel* comparisonInfo = nullptr;
@@ -47,7 +48,6 @@ class Window : public QMainWindow {
     QCheckBox* comparisonLog = nullptr;
     QPushButton *comparisonCsv = nullptr, *comparisonPng = nullptr;
     std::optional<SeriesComparison> comparison;
-    bool csvReady = false;
     QJsonObject lastSnapshot, lastResult, importedCsvMetadata;
     QString saveKey;
     QVector<QPair<int, double>> layers;
@@ -60,6 +60,8 @@ class Window : public QMainWindow {
     void chooseCsv();
     void openCalculationCsv(const QString& contents);
     void importCsv();
+    void clearImportForm();
+    void refreshLayers();
     void calculate();
     void finishCalculation(const CalculationRun& run);
     void clearCalculation();

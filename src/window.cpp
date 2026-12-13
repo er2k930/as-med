@@ -2,6 +2,7 @@
 #include "calculation_csv.hpp"
 #include "plot.hpp"
 #include <QApplication>
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -89,7 +90,8 @@ void Window::buildCatalog() {
     auto* box1 = new QGroupBox("Материалы");
     auto* a = new QFormLayout(box1);
     materialName = new QLineEdit;
-    materialProperty = new QLineEdit("Модуль Юнга");
+    materialProperty = new QLineEdit;
+    materialProperty->setPlaceholderText("Например: модуль Юнга");
     materialValue = spin(1);
     materialUnit = new QLineEdit("Па");
     materialSource = new QLineEdit("Учебный ввод");
@@ -156,8 +158,11 @@ void Window::buildCatalog() {
     b->addRow("Каталог версий", sampleSelect);
     b->addRow(openSample);
     layerThickness = spin(.0005, 0, 100, 8);
-    auto* layersView = new QLabel("Слои пока не добавлены");
-    layersView->setWordWrap(true);
+    auto* layersContainer = new QWidget;
+    layersContainer->setObjectName("layersContainer");
+    auto* layersLayout = new QVBoxLayout(layersContainer);
+    layersLayout->setContentsMargins(0, 0, 0, 0);
+    layersLayout->setSpacing(5);
     b->addRow("Образец", sampleName);
     b->addRow("Длина, м", sampleLength);
     b->addRow("Ширина, м", sampleWidth);
@@ -167,20 +172,9 @@ void Window::buildCatalog() {
     auto* addLayer = new QPushButton("Добавить слой");
     auto* saveSample = new QPushButton("Сохранить версию образца");
     b->addRow(addLayer);
-    b->addRow(layersView);
+    b->addRow("Добавленные слои", layersContainer);
     b->addRow(saveSample);
-    const auto showLayers = [this, layersView] {
-        QStringList list;
-        for (const auto& layer : layers) {
-            const auto index = materialSelect->findData(layer.first);
-            list << QString("%1. %2, %3 м")
-                        .arg(list.size() + 1)
-                        .arg(materialSelect->itemText(index))
-                        .arg(layer.second, 0, 'g', 9);
-        }
-        layersView->setText(list.isEmpty() ? QString("Слои пока не добавлены") : list.join("\n"));
-    };
-    connect(openSample, &QPushButton::clicked, this, [this, showLayers] {
+    connect(openSample, &QPushButton::clicked, this, [this] {
         try {
             auto card = store.sample(sampleSelect->currentData().toInt());
             sampleName->setText(card.name);
@@ -188,20 +182,20 @@ void Window::buildCatalog() {
             sampleWidth->setValue(card.width);
             sampleClamp->setText(card.clamp);
             layers = std::move(card.layers);
-            showLayers();
+            refreshLayers();
         } catch (const std::exception& e) {
             error(QString::fromUtf8(e.what()));
         }
     });
-    connect(addLayer, &QPushButton::clicked, this, [this, showLayers] {
+    connect(addLayer, &QPushButton::clicked, this, [this] {
         if (materialSelect->currentIndex() < 0 || layerThickness->value() <= 0) {
             error("Выберите материал и положительную толщину");
             return;
         }
         layers.append({materialSelect->currentData().toInt(), layerThickness->value()});
-        showLayers();
+        refreshLayers();
     });
-    connect(saveSample, &QPushButton::clicked, this, [this, showLayers] {
+    connect(saveSample, &QPushButton::clicked, this, [this] {
         try {
             const auto name = sampleName->text().trimmed();
             if (name.isEmpty()) {
@@ -220,7 +214,7 @@ void Window::buildCatalog() {
             const auto id =
                 store.createSample(name, sampleLength->value(), sampleWidth->value(), sampleClamp->text(), layers);
             layers.clear();
-            showLayers();
+            refreshLayers();
             refresh();
             sampleSelect->setCurrentIndex(sampleSelect->findData(id));
             status("Версия образца сохранена");
@@ -232,6 +226,43 @@ void Window::buildCatalog() {
     layout->addWidget(box2, 2);
     layout->addStretch();
     tabs->addTab(root, "1. Материалы и образцы");
+    refreshLayers();
+}
+
+void Window::refreshLayers() {
+    auto* container = tabs->widget(0)->findChild<QWidget*>("layersContainer");
+    if (!container) return;
+    auto* layout = qobject_cast<QVBoxLayout*>(container->layout());
+    if (!layout) return;
+    while (auto* item = layout->takeAt(0)) {
+        if (auto* widget = item->widget()) widget->deleteLater();
+        delete item;
+    }
+    if (layers.isEmpty()) {
+        layout->addWidget(new QLabel("Слои пока не добавлены", container));
+        return;
+    }
+    const auto materials = store.materials();
+    for (int index = 0; index < layers.size(); ++index) {
+        const auto layer = layers[index];
+        QString name = QString("Материал ID %1").arg(layer.first);
+        for (const auto& material : materials) {
+            if (material.first == layer.first) { name = material.second; break; }
+        }
+        auto* row = new QWidget(container);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->addWidget(new QLabel(QString("%1. %2 — %3 м").arg(index + 1).arg(name).arg(layer.second, 0, 'g', 8), row), 1);
+        auto* remove = new QPushButton("Удалить", row);
+        rowLayout->addWidget(remove);
+        layout->addWidget(row);
+        connect(remove, &QPushButton::clicked, this, [this, index] {
+            if (index < 0 || index >= layers.size()) return;
+            layers.removeAt(index);
+            refreshLayers();
+            status("Слой удалён из редактируемого списка");
+        });
+    }
 }
 
 void Window::buildImport() {
@@ -287,15 +318,63 @@ void Window::buildImport() {
     auto* row = new QHBoxLayout;
     auto* choose = new QPushButton("Открыть CSV (UTF-8)");
     auto* publish = new QPushButton("Проверить и опубликовать");
+    auto* clear = new QPushButton("Очистить серию");
+    auto* addPoint = new QPushButton("Добавить точку");
+    auto* removePoint = new QPushButton("Удалить точку");
     row->addWidget(choose);
+    row->addWidget(addPoint);
+    row->addWidget(removePoint);
     row->addWidget(publish);
+    row->addWidget(clear);
     row->addStretch();
     connect(choose, &QPushButton::clicked, this, [this] { chooseCsv(); });
     connect(publish, &QPushButton::clicked, this, [this] { importCsv(); });
+    connect(clear, &QPushButton::clicked, this, [this] {
+        clearImportForm();
+        csvErrors->setPlainText("Неопубликованная серия удалена из просмотра. Можно загрузить другой CSV.");
+        status("Форма серии очищена");
+    });
     csvTable = new QTableWidget;
     csvTable->setColumnCount(3);
     csvTable->setHorizontalHeaderLabels({"Строка", "x (исходное)", "αE (исходное)"});
     csvTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    csvTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    csvTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    csvTable->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed
+                              | QAbstractItemView::AnyKeyPressed);
+    connect(addPoint, &QPushButton::clicked, this, [this] {
+        const int rowIndex = csvTable->rowCount();
+        csvTable->insertRow(rowIndex);
+        auto* number = new QTableWidgetItem(QString::number(rowIndex + 1));
+        number->setData(Qt::UserRole, rowIndex + 1);
+        number->setFlags(number->flags() & ~Qt::ItemIsEditable);
+        csvTable->setItem(rowIndex, 0, number);
+        csvTable->setItem(rowIndex, 1, new QTableWidgetItem);
+        csvTable->setItem(rowIndex, 2, new QTableWidgetItem);
+        csvTable->setCurrentCell(rowIndex, 1);
+        csvTable->editItem(csvTable->item(rowIndex, 1));
+        csvErrors->setPlainText("Введите аргумент x и значение αE. Двойной щелчок позволяет изменить ячейку.");
+    });
+    connect(removePoint, &QPushButton::clicked, this, [this] {
+        const int rowIndex = csvTable->currentRow();
+        if (rowIndex < 0 || rowIndex >= csvTable->rowCount()) {
+            error("Сначала выберите строку с точкой для удаления");
+            return;
+        }
+        csvTable->removeRow(rowIndex);
+        // Номера строк после ручного удаления должны соответствовать видимой таблице.
+        for (int i = 0; i < csvTable->rowCount(); ++i) {
+            auto* number = csvTable->item(i, 0);
+            if (!number) {
+                number = new QTableWidgetItem;
+                number->setFlags(number->flags() & ~Qt::ItemIsEditable);
+                csvTable->setItem(i, 0, number);
+            }
+            number->setText(QString::number(i + 1));
+            number->setData(Qt::UserRole, i + 1);
+        }
+        csvErrors->setPlainText(QString("Точка удалена. Осталось точек: %1.").arg(csvTable->rowCount()));
+    });
     csvErrors = new QPlainTextEdit;
     csvErrors->setReadOnly(true);
     csvErrors->setMaximumHeight(95);
@@ -307,10 +386,26 @@ void Window::buildImport() {
     tabs->addTab(root, "2. Серии и CSV");
 }
 
+void Window::clearImportForm() {
+    csvTable->setRowCount(0);
+    seriesTitle->clear();
+    seriesSource->clear();
+    seriesConditions->clear();
+    kind->setCurrentIndex(0);
+    importSample->setCurrentIndex(-1);
+    xUnit->setCurrentIndex(0);
+    alphaUnit->setCurrentIndex(0);
+    origin->setCurrentIndex(0);
+    signal->setCurrentIndex(0);
+    thickness->setValue(0);
+    acField->setValue(0);
+    fieldKnown->setChecked(false);
+    csvErrors->clear();
+}
+
 void Window::chooseCsv() {
     const auto file = QFileDialog::getOpenFileName(this, "Выберите CSV", {}, "CSV (*.csv);;Все файлы (*)");
     if (file.isEmpty()) return;
-    csvReady = false;
     csvTable->setRowCount(0);
     csvErrors->clear();
     try {
@@ -336,10 +431,9 @@ void Window::chooseCsv() {
             for (int col = 0; col < 2; ++col)
                 csvTable->setItem(i, col + 1, new QTableWidgetItem(row.fields.value(col).trimmed()));
         }
-        csvReady = !rows.empty();
         csvErrors->setPlainText(
-            csvReady ? QString("Загружено строк: %1. Проверьте данные перед публикацией.").arg(rows.size())
-                     : QString("В CSV нет данных"));
+            !rows.empty() ? QString("Загружено строк: %1. Можно редактировать точки перед публикацией.").arg(rows.size())
+                          : QString("В CSV нет данных. Можно добавить точки вручную."));
     } catch (const std::exception& e) {
         csvErrors->setPlainText(QString::fromUtf8(e.what()));
         error(QString::fromUtf8(e.what()));
@@ -364,8 +458,8 @@ void Window::openCalculationCsv(const QString& contents) {
 }
 
 void Window::importCsv() {
-    if (!csvReady) {
-        error("Сначала откройте корректный CSV экспериментальной серии");
+    if (csvTable->rowCount() == 0) {
+        error("Таблица точек пуста. Откройте CSV или добавьте точки вручную.");
         return;
     }
     try {
@@ -378,18 +472,23 @@ void Window::importCsv() {
         QStringList errs;
         std::map<double, int> physicalRows;
         for (int i = 0; i < csvTable->rowCount(); ++i) {
-            const auto sx = csvTable->item(i, 1)->text().trimmed();
-            const auto sy = csvTable->item(i, 2)->text().trimmed();
+            const auto* xItem = csvTable->item(i, 1);
+            const auto* yItem = csvTable->item(i, 2);
+            const auto sx = xItem ? xItem->text().trimmed() : QString{};
+            const auto sy = yItem ? yItem->text().trimmed() : QString{};
             if (i == 0 && (sx.compare("x", Qt::CaseInsensitive) == 0 || sx == "x_si" || sx == "x_original")
                 && (sy.compare("alpha", Qt::CaseInsensitive) == 0 || sy == "alpha_si" || sy == "alpha_original"))
                 continue;
-            const int row = csvTable->item(i, 0)->data(Qt::UserRole).toInt();
+            const auto* rowItem = csvTable->item(i, 0);
+            const int row = rowItem && rowItem->data(Qt::UserRole).toInt() > 0
+                                ? rowItem->data(Qt::UserRole).toInt() : i + 1;
             const auto diagnose = [&](const QString& field, const QString& reason) {
                 errs << QString("Строка %1: поле %2. %3").arg(row).arg(field, reason);
             };
             bool okX = false, okY = false;
-            const double x = sx.toDouble(&okX);
-            const double y = sy.toDouble(&okY);
+            // В ручном вводе допускаются как точка, так и запятая в десятичных дробях.
+            const double x = QString(sx).replace(',', '.').toDouble(&okX);
+            const double y = QString(sy).replace(',', '.').toDouble(&okY);
             if (!okX || !std::isfinite(x)) diagnose("x", "ожидается конечное число");
             if (!okY || !std::isfinite(y)) diagnose("alpha", "ожидается конечное число");
             if (!okX || !okY || !std::isfinite(x) || !std::isfinite(y)) continue;
@@ -414,6 +513,8 @@ void Window::importCsv() {
             p.push_back({convertedX, convertedY, sample});
         }
         std::sort(p.begin(), p.end(), [](const auto& a, const auto& b) { return a.x < b.x; });
+        if (p.empty() && errs.isEmpty())
+            errs << "Нет числовых точек для публикации. Введите хотя бы одну точку.";
         if (!errs.isEmpty()) {
             csvErrors->setPlainText(errs.join('\n'));
             error("Ошибки импорта: публикация заблокирована");
@@ -445,9 +546,9 @@ void Window::importCsv() {
         csvErrors->setPlainText(
             QString("Серия опубликована. RevisionId=%1, точек=%2. Хранение в СИ.").arg(id).arg(p.size()));
         refresh();
-        calculationViews->setCurrentIndex(0);
-        tabs->setCurrentWidget(calculationViews);
-        status("Серия опубликована");
+        clearImportForm();
+        csvErrors->setPlainText(QString("Серия опубликована. RevisionId=%1, точек=%2. Хранение в СИ. Форма очищена.").arg(id).arg(p.size()));
+        status("Серия опубликована. Форма очищена");
     } catch (const std::exception& e) {
         error(e.what());
     }
@@ -913,6 +1014,12 @@ void Window::buildHistory() {
     historyTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     studyInfo = new QPlainTextEdit;
     studyInfo->setReadOnly(true);
+    studyInfo->setPlaceholderText("Выберите исследование и нажмите «Открыть снимок и результат»");
+    historyPlot = new Plot;
+    historyPointsTable = new QTableWidget;
+    historyPointsTable->setColumnCount(3);
+    historyPointsTable->setHorizontalHeaderLabels({"x, СИ", "αE, В/А", "U, В"});
+    historyPointsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     auto* buttons = new QHBoxLayout;
     auto* open = new QPushButton("Открыть снимок и результат");
     auto* openGraph = new QPushButton("Показать график");
@@ -924,7 +1031,15 @@ void Window::buildHistory() {
     buttons->addWidget(restore);
     l->addWidget(historyTable);
     l->addLayout(buttons);
-    l->addWidget(studyInfo);
+    auto* historyContent = new QSplitter(Qt::Vertical);
+    historyContent->addWidget(historyPlot);
+    historyContent->addWidget(historyPointsTable);
+    historyContent->addWidget(studyInfo);
+    historyContent->setStretchFactor(0, 3);
+    historyContent->setStretchFactor(1, 3);
+    historyContent->setStretchFactor(2, 2);
+    historyTable->setMaximumHeight(160);
+    l->addWidget(historyContent, 1);
     tabs->addTab(root, "4. История и копии");
     const auto openStudy = [this](bool chart) {
         const auto row = historyTable->currentRow();
@@ -936,8 +1051,48 @@ void Window::buildHistory() {
                 const auto snapshot = QJsonDocument::fromJson(study.snapshot.toUtf8()).object();
                 const auto result = QJsonDocument::fromJson(study.result.toUtf8()).object();
                 if (!chart) {
-                    const QJsonObject details{{"snapshot", snapshot}, {"result", result}};
-                    studyInfo->setPlainText(QString::fromUtf8(QJsonDocument(details).toJson(QJsonDocument::Indented)));
+                    const auto points = result.value("points").toArray();
+                    std::vector<med::Point> original, calculated;
+                    for (const auto& item : snapshot.value("sourcePoints").toArray()) {
+                        const auto row = item.toArray();
+                        if (row.size() >= 2) original.push_back({row[0].toDouble(), row[1].toDouble()});
+                    }
+                    const int visibleCount = int(std::min<qsizetype>(500, points.size()));
+                    historyPointsTable->setRowCount(visibleCount);
+                    for (qsizetype i = 0; i < points.size(); ++i) {
+                        const auto row = points[i].toArray();
+                        if (row.size() < 2) continue;
+                        calculated.push_back({row[0].toDouble(), row[1].toDouble()});
+                        if (i < visibleCount) {
+                            for (int col = 0; col < 3; ++col) {
+                                const auto value = row.at(col);
+                                historyPointsTable->setItem(int(i), col,
+                                    new QTableWidgetItem(value.isDouble()
+                                        ? QString::number(value.toDouble(), 'g', 12) : QString("—")));
+                            }
+                        }
+                    }
+                    const auto kind = snapshot.value("kind").toString();
+                    historyPointsTable->setHorizontalHeaderItem(0, new QTableWidgetItem(axisTitle(kind)));
+                    const bool isLog = snapshot.value("request").toObject().value("log").toBool();
+                    historyPlot->showData(std::move(original), std::move(calculated), axisTitle(kind), isLog,
+                                          kind == "LAYER_COUNT");
+                    const auto request = snapshot.value("request").toObject();
+                    QStringList info;
+                    info << "Исследование: " + study.name;
+                    info << "Тип: " + kind;
+                    info << "Источник: " + snapshot.value("source").toString();
+                    info << "Условия: " + snapshot.value("conditions").toString();
+                    info << QString("Ревизия серии: %1").arg(snapshot.value("revisionId").toInt());
+                    info << QString("Точек в расчёте: %1").arg(points.size());
+                    info << QString("Параметры расчёта: %1").arg(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact)));
+                    if (result.value("maximum").isDouble())
+                        info << QString("Максимум αE: %1 В/А").arg(result.value("maximum").toDouble(), 0, 'g', 9);
+                    if (result.value("q").isDouble())
+                        info << QString("Добротность Q: %1").arg(result.value("q").toDouble(), 0, 'g', 9);
+                    else if (!result.value("qDiagnostic").toString().isEmpty())
+                        info << "Добротность: " + result.value("qDiagnostic").toString();
+                    studyInfo->setPlainText(info.join("\n"));
                 } else {
                     if (modeling.isRunning()) throw std::runtime_error("Дождитесь завершения текущего расчёта");
                     if (result.value("points").toArray().isEmpty()) throw std::runtime_error("Нет сохранённых точек");
@@ -980,10 +1135,12 @@ void Window::buildHistory() {
             store.restore(p);
             clearCalculation();
             clearComparison();
-            csvReady = false;
-            csvTable->setRowCount(0);
+            clearImportForm();
             csvErrors->clear();
             studyInfo->clear();
+            historyPointsTable->setRowCount(0);
+            historyPointsTable->setHorizontalHeaderItem(0, new QTableWidgetItem("x, СИ"));
+            historyPlot->showData({}, {}, "Аргумент", false);
             refresh(true);
             status("БД восстановлена. Страховочная копия: *.pre_restore");
         } catch (const std::exception& e) {
