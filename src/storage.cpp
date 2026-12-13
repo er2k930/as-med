@@ -109,8 +109,9 @@ int Storage::createMaterial(const QString& name,
                             double value,
                             const QString& unit,
                             const QString& source) {
-    if (name.trimmed().isEmpty() || source.trimmed().isEmpty() || !std::isfinite(value))
-        throw std::runtime_error("Укажите название, источник и конечное значение");
+    if (name.trimmed().isEmpty() || property.trimmed().isEmpty() || unit.trimmed().isEmpty()
+        || source.trimmed().isEmpty() || !std::isfinite(value))
+        throw std::runtime_error("Укажите название, свойство, единицу, источник и конечное значение");
     if (!db.transaction()) throw std::runtime_error("DB transaction failed");
     try {
         QSqlQuery q(db);
@@ -120,20 +121,41 @@ int Storage::createMaterial(const QString& name,
         q.prepare("SELECT id FROM sources WHERE citation=?");
         q.addBindValue(source);
         require(q.exec(), q);
-        q.next();
-        int sourceId = q.value(0).toInt();
-        q.prepare("INSERT INTO materials(name) VALUES(?)");
+        if (!q.next()) throw std::runtime_error("Не удалось найти источник");
+        const int sourceId = q.value(0).toInt();
+
+        q.prepare("INSERT OR IGNORE INTO materials(name) VALUES(?)");
         q.addBindValue(name);
         require(q.exec(), q);
-        int mid = q.lastInsertId().toInt();
-        q.prepare("INSERT INTO "
-                  "material_properties(material_id,property,value,unit,source_id) "
-                  "VALUES(?,?,?,?,?)");
+        q.prepare("SELECT id FROM materials WHERE name=?");
+        q.addBindValue(name);
+        require(q.exec(), q);
+        if (!q.next()) throw std::runtime_error("Не удалось найти материал");
+        const int mid = q.value(0).toInt();
+
+        q.prepare("SELECT id FROM material_properties "
+                  "WHERE material_id=? AND property=? LIMIT 1");
         q.addBindValue(mid);
         q.addBindValue(property);
-        q.addBindValue(value);
-        q.addBindValue(unit);
-        q.addBindValue(sourceId);
+        require(q.exec(), q);
+        if (q.next()) {
+            const int pid = q.value(0).toInt();
+            q.prepare("UPDATE material_properties "
+                      "SET value=?,unit=?,source_id=? WHERE id=?");
+            q.addBindValue(value);
+            q.addBindValue(unit);
+            q.addBindValue(sourceId);
+            q.addBindValue(pid);
+        } else {
+            q.prepare("INSERT INTO material_properties"
+                      "(material_id,property,value,unit,source_id) "
+                      "VALUES(?,?,?,?,?)");
+            q.addBindValue(mid);
+            q.addBindValue(property);
+            q.addBindValue(value);
+            q.addBindValue(unit);
+            q.addBindValue(sourceId);
+        }
         require(q.exec(), q);
         db.commit();
         return mid;
@@ -153,17 +175,21 @@ int Storage::createSample(const QString& name,
     if (!db.transaction()) throw std::runtime_error("DB transaction failed");
     try {
         QSqlQuery q(db);
-        q.prepare("INSERT INTO samples(name) VALUES(?)");
+        q.prepare("INSERT OR IGNORE INTO samples(name) VALUES(?)");
         q.addBindValue(name);
         require(q.exec(), q);
-        int id = q.lastInsertId().toInt();
-        q.prepare("INSERT INTO "
-                  "sample_versions(sample_id,version,length_m,width_m,clamping) "
-                  "VALUES(?,1,?,?,?)");
+        q.prepare("SELECT id FROM samples WHERE name=?");
+        q.addBindValue(name);
+        require(q.exec(), q);
+        if (!q.next()) throw std::runtime_error("Не удалось найти образец");
+        const auto id = q.value(0).toInt();
+        q.prepare("INSERT INTO sample_versions(sample_id,version,length_m,width_m,clamping) "
+                  "SELECT ?,COALESCE(MAX(version),0)+1,?,?,? FROM sample_versions WHERE sample_id=?");
         q.addBindValue(id);
         q.addBindValue(l);
         q.addBindValue(w);
         q.addBindValue(clamp);
+        q.addBindValue(id);
         require(q.exec(), q);
         int vid = q.lastInsertId().toInt();
         for (int i = 0; i < layers.size(); ++i) {
@@ -186,6 +212,36 @@ int Storage::createSample(const QString& name,
     }
 }
 
+MaterialCard Storage::material(int id) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT m.name,p.property,p.unit,s.citation,p.value FROM materials m "
+              "JOIN material_properties p ON p.material_id=m.id "
+              "LEFT JOIN sources s ON s.id=p.source_id WHERE m.id=? ORDER BY p.id LIMIT 1");
+    q.addBindValue(id);
+    require(q.exec(), q);
+    if (!q.next()) throw std::runtime_error("Карточка материала недоступна");
+    return {q.value(0).toString(),
+            q.value(1).toString(),
+            q.value(2).toString(),
+            q.value(3).toString(),
+            q.value(4).toDouble()};
+}
+
+SampleCard Storage::sample(int versionId) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT s.name,v.clamping,v.length_m,v.width_m FROM sample_versions v "
+              "JOIN samples s ON s.id=v.sample_id WHERE v.id=?");
+    q.addBindValue(versionId);
+    require(q.exec(), q);
+    if (!q.next()) throw std::runtime_error("Версия образца недоступна");
+    SampleCard result{q.value(0).toString(), q.value(1).toString(), q.value(2).toDouble(), q.value(3).toDouble(), {}};
+    q.prepare("SELECT material_id,thickness_m FROM sample_layers WHERE sample_version_id=? ORDER BY position");
+    q.addBindValue(versionId);
+    require(q.exec(), q);
+    while (q.next()) result.layers.append({q.value(0).toInt(), q.value(1).toDouble()});
+    return result;
+}
+
 QVector<QPair<int, QString>> Storage::samples() const {
     QVector<QPair<int, QString>> result;
     QSqlQuery q(db);
@@ -205,6 +261,13 @@ QVector<QPair<int, QString>> Storage::materials() const {
     return r;
 }
 
+med::Kind seriesKind(const QString& kind) {
+    if (kind == "FREQUENCY") return med::Kind::Frequency;
+    if (kind == "BIAS_FIELD") return med::Kind::BiasField;
+    if (kind == "LAYER_COUNT") return med::Kind::LayerCount;
+    throw std::runtime_error("Неизвестный тип зависимости");
+}
+
 int Storage::importSeries(const SeriesCard& s, const std::vector<med::Point>& points) {
     if (s.title.trimmed().isEmpty() || s.source.trimmed().isEmpty() || s.origin.trimmed().isEmpty()
         || s.signal.trimmed().isEmpty() || s.conditions.trimmed().isEmpty())
@@ -215,9 +278,7 @@ int Storage::importSeries(const SeriesCard& s, const std::vector<med::Point>& po
     if (s.kind == "LAYER_COUNT" && s.sampleId <= 0)
         throw std::runtime_error("В прототипе для серии N выберите образец; "
                                  "привязка по каждой точке пока не реализована");
-    auto kind = s.kind == "FREQUENCY"    ? med::Kind::Frequency
-                : s.kind == "BIAS_FIELD" ? med::Kind::BiasField
-                                         : med::Kind::LayerCount;
+    const auto kind = seriesKind(s.kind);
     if (points.size() < (kind == med::Kind::LayerCount ? 1u : 2u)) throw std::runtime_error("Недостаточно точек");
     for (size_t i = 0; i < points.size(); ++i) {
         if (!std::isfinite(points[i].x) || !std::isfinite(points[i].alpha) || (i && points[i].x <= points[i - 1].x))
@@ -366,7 +427,7 @@ int Storage::saveStudy(const QString& name,
         q.prepare("SELECT id FROM calculations WHERE save_key=?");
         q.addBindValue(key);
         require(q.exec(), q);
-        q.next();
+        if (!q.next()) throw std::runtime_error("Не удалось найти сохранённое исследование по ключу");
         int id = q.value(0).toInt();
         int revision = snapshot.value("revisionId").toInt();
         q.prepare("INSERT OR IGNORE INTO "
@@ -477,4 +538,36 @@ void Storage::restore(const QString& source) {
         throw std::runtime_error("База после восстановления не открылась");
     }
     exec("PRAGMA foreign_keys=ON");
+}
+
+bool Storage::materialExists(const QString& name) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM materials WHERE name=? LIMIT 1");
+    q.addBindValue(name);
+    require(q.exec(), q);
+    return q.next();
+}
+
+bool Storage::sampleExists(const QString& name) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM samples WHERE name=? LIMIT 1");
+    q.addBindValue(name);
+    require(q.exec(), q);
+    return q.next();
+}
+
+bool Storage::seriesTitleExists(const QString& title) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM datasets WHERE title=? LIMIT 1");
+    q.addBindValue(title);
+    require(q.exec(), q);
+    return q.next();
+}
+
+bool Storage::studyNameExists(const QString& name) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM calculations WHERE name=? LIMIT 1");
+    q.addBindValue(name);
+    require(q.exec(), q);
+    return q.next();
 }
