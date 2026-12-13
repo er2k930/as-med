@@ -403,7 +403,7 @@ int Storage::saveStudy(const QString& name,
         q.prepare("SELECT id FROM calculations WHERE save_key=?");
         q.addBindValue(key);
         require(q.exec(), q);
-        q.next();
+        if (!q.next()) throw std::runtime_error("Не удалось найти сохранённое исследование по ключу");
         int id = q.value(0).toInt();
         int revision = snapshot.value("revisionId").toInt();
         q.prepare("INSERT OR IGNORE INTO "
