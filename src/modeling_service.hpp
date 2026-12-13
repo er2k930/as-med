@@ -27,7 +27,10 @@ public:
 
     void start(int seriesId, med::Request request);
     void cancel();
-    bool isRunning() const { return worker != nullptr; }
+
+    bool isRunning() const {
+        return worker != nullptr;
+    }
 
 signals:
     void started();

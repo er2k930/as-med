@@ -175,8 +175,10 @@ Comparison compare(const std::vector<Point>& first, const std::vector<Point>& se
         auto a = first.begin();
         auto b = second.begin();
         while (a != first.end() && b != second.end()) {
-            if (a->x < b->x) ++a;
-            else if (b->x < a->x) ++b;
+            if (a->x < b->x)
+                ++a;
+            else if (b->x < a->x)
+                ++b;
             else {
                 if (a->layerSampleId <= 0 || a->layerSampleId != b->layerSampleId)
                     throw std::runtime_error("При одинаковом N образцы различаются или не указаны");

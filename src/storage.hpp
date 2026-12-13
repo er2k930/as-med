@@ -61,4 +61,9 @@ public:
     void backup(const QString& destination);
     void restore(const QString& source);
     QString databasePath() const;
+
+    bool materialExists(const QString& name) const;
+    bool sampleExists(const QString& name) const;
+    bool seriesTitleExists(const QString& title) const;
+    bool studyNameExists(const QString& name) const;
 };

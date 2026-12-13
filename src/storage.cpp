@@ -121,20 +121,41 @@ int Storage::createMaterial(const QString& name,
         q.prepare("SELECT id FROM sources WHERE citation=?");
         q.addBindValue(source);
         require(q.exec(), q);
-        q.next();
-        int sourceId = q.value(0).toInt();
-        q.prepare("INSERT INTO materials(name) VALUES(?)");
+        if (!q.next()) throw std::runtime_error("Не удалось найти источник");
+        const int sourceId = q.value(0).toInt();
+
+        q.prepare("INSERT OR IGNORE INTO materials(name) VALUES(?)");
         q.addBindValue(name);
         require(q.exec(), q);
-        int mid = q.lastInsertId().toInt();
-        q.prepare("INSERT INTO "
-                  "material_properties(material_id,property,value,unit,source_id) "
-                  "VALUES(?,?,?,?,?)");
+        q.prepare("SELECT id FROM materials WHERE name=?");
+        q.addBindValue(name);
+        require(q.exec(), q);
+        if (!q.next()) throw std::runtime_error("Не удалось найти материал");
+        const int mid = q.value(0).toInt();
+
+        q.prepare("SELECT id FROM material_properties "
+                  "WHERE material_id=? AND property=? LIMIT 1");
         q.addBindValue(mid);
         q.addBindValue(property);
-        q.addBindValue(value);
-        q.addBindValue(unit);
-        q.addBindValue(sourceId);
+        require(q.exec(), q);
+        if (q.next()) {
+            const int pid = q.value(0).toInt();
+            q.prepare("UPDATE material_properties "
+                      "SET value=?,unit=?,source_id=? WHERE id=?");
+            q.addBindValue(value);
+            q.addBindValue(unit);
+            q.addBindValue(sourceId);
+            q.addBindValue(pid);
+        } else {
+            q.prepare("INSERT INTO material_properties"
+                      "(material_id,property,value,unit,source_id) "
+                      "VALUES(?,?,?,?,?)");
+            q.addBindValue(mid);
+            q.addBindValue(property);
+            q.addBindValue(value);
+            q.addBindValue(unit);
+            q.addBindValue(sourceId);
+        }
         require(q.exec(), q);
         db.commit();
         return mid;
@@ -199,7 +220,10 @@ MaterialCard Storage::material(int id) const {
     q.addBindValue(id);
     require(q.exec(), q);
     if (!q.next()) throw std::runtime_error("Карточка материала недоступна");
-    return {q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(),
+    return {q.value(0).toString(),
+            q.value(1).toString(),
+            q.value(2).toString(),
+            q.value(3).toString(),
             q.value(4).toDouble()};
 }
 
@@ -514,4 +538,36 @@ void Storage::restore(const QString& source) {
         throw std::runtime_error("База после восстановления не открылась");
     }
     exec("PRAGMA foreign_keys=ON");
+}
+
+bool Storage::materialExists(const QString& name) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM materials WHERE name=? LIMIT 1");
+    q.addBindValue(name);
+    require(q.exec(), q);
+    return q.next();
+}
+
+bool Storage::sampleExists(const QString& name) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM samples WHERE name=? LIMIT 1");
+    q.addBindValue(name);
+    require(q.exec(), q);
+    return q.next();
+}
+
+bool Storage::seriesTitleExists(const QString& title) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM datasets WHERE title=? LIMIT 1");
+    q.addBindValue(title);
+    require(q.exec(), q);
+    return q.next();
+}
+
+bool Storage::studyNameExists(const QString& name) const {
+    QSqlQuery q(db);
+    q.prepare("SELECT 1 FROM calculations WHERE name=? LIMIT 1");
+    q.addBindValue(name);
+    require(q.exec(), q);
+    return q.next();
 }

@@ -28,10 +28,8 @@ QString comparisonIssue(const SeriesCard& first, const SeriesCard& second, med::
     };
     if (first.fieldKnown != second.fieldKnown || (first.fieldKnown && !equal(first.acFieldAm, second.acFieldAm)))
         return "Значения переменного поля Hпер различаются или указаны только для одной серии";
-    if (!first.fieldKnown)
-        return "Значение переменного поля Hпер не подтверждено";
-    if (!equal(first.thicknessM, second.thicknessM))
-        return "Толщина пьезослоя для серий различается";
+    if (!first.fieldKnown) return "Значение переменного поля Hпер не подтверждено";
+    if (!equal(first.thicknessM, second.thicknessM)) return "Толщина пьезослоя для серий различается";
 
     try {
         for (const auto* series : {&first, &second}) {
@@ -46,16 +44,20 @@ QString comparisonIssue(const SeriesCard& first, const SeriesCard& second, med::
 
 void writeComparisonCsv(const QString& path, const SeriesComparison& comparison) {
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-        throw std::runtime_error(file.errorString().toStdString());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) throw std::runtime_error(file.errorString().toStdString());
     const auto kind = seriesKind(comparison.first.kind);
     const auto xUnit = kind == med::Kind::Frequency ? "Hz" : kind == med::Kind::BiasField ? "A/m" : "N";
     const auto describe = [](const SeriesCard& series) {
-        return QJsonObject{{"revisionId", series.id}, {"title", series.title}, {"source", series.source},
-                           {"sampleVersionId", series.sampleId}, {"conditions", series.conditions},
-                           {"signal", series.signal}, {"origin", series.origin},
-                           {"acFieldAm", series.fieldKnown ? QJsonValue(series.acFieldAm) : QJsonValue(QJsonValue::Null)},
-                           {"thicknessM", series.thicknessM}};
+        return QJsonObject{
+            {"revisionId", series.id},
+            {"title", series.title},
+            {"source", series.source},
+            {"sampleVersionId", series.sampleId},
+            {"conditions", series.conditions},
+            {"signal", series.signal},
+            {"origin", series.origin},
+            {"acFieldAm", series.fieldKnown ? QJsonValue(series.acFieldAm) : QJsonValue(QJsonValue::Null)},
+            {"thicknessM", series.thicknessM}};
     };
     const auto& result = comparison.result;
     QJsonObject metadata{{"kind", comparison.first.kind},

@@ -10,7 +10,10 @@ namespace {
 
 class CalcWorker {
 public:
-    static void run(CalculationRun& job, med::Kind kind, const med::Request& request, const std::atomic_bool& cancel,
+    static void run(CalculationRun& job,
+                    med::Kind kind,
+                    const med::Request& request,
+                    const std::atomic_bool& cancel,
                     const std::function<void(int, int)>& progress) {
         job.result = med::calculate(job.source, kind, request, &cancel, progress);
     }
@@ -19,28 +22,31 @@ public:
 QJsonObject makeSnapshot(const SeriesCard& series, const std::vector<med::Point>& source, const med::Request& request) {
     QJsonArray points;
     for (const auto& point : source) points.append(QJsonArray{point.x, point.alpha, point.layerSampleId});
-    return {
-        {"formatVersion", 1},
-        {"revisionId", series.id},
-        {"hash", series.hash},
-        {"source", series.source},
-        {"kind", series.kind},
-        {"origin", series.origin},
-        {"signal", series.signal},
-        {"conditions", series.conditions},
-        {"sampleVersionId", series.sampleId},
-        {"xUnit", series.xUnit},
-        {"alphaUnit", series.alphaUnit},
-        {"modelCode", "piecewise_linear"},
-        {"modelVersion", "1.0"},
-        {"appVersion", "0.1"},
-        {"createdUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
-        {"thicknessM", series.thicknessM},
-        {"acFieldAm", series.fieldKnown ? QJsonValue(series.acFieldAm) : QJsonValue(QJsonValue::Null)},
-        {"request", QJsonObject{{"a", request.from}, {"b", request.to}, {"count", request.count},
-                                {"single", request.single}, {"log", request.logarithmic}, {"voltage", request.voltage}}},
-        {"sourcePoints", points}
-    };
+    return {{"formatVersion", 1},
+            {"revisionId", series.id},
+            {"hash", series.hash},
+            {"source", series.source},
+            {"kind", series.kind},
+            {"origin", series.origin},
+            {"signal", series.signal},
+            {"conditions", series.conditions},
+            {"sampleVersionId", series.sampleId},
+            {"xUnit", series.xUnit},
+            {"alphaUnit", series.alphaUnit},
+            {"modelCode", "piecewise_linear"},
+            {"modelVersion", "1.0"},
+            {"appVersion", "0.1"},
+            {"createdUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+            {"thicknessM", series.thicknessM},
+            {"acFieldAm", series.fieldKnown ? QJsonValue(series.acFieldAm) : QJsonValue(QJsonValue::Null)},
+            {"request",
+             QJsonObject{{"a", request.from},
+                         {"b", request.to},
+                         {"count", request.count},
+                         {"single", request.single},
+                         {"log", request.logarithmic},
+                         {"voltage", request.voltage}}},
+            {"sourcePoints", points}};
 }
 
 struct CalculationJob {
@@ -50,7 +56,8 @@ struct CalculationJob {
 
 } // namespace
 
-ModelingService::ModelingService(Storage& storage) : store(storage) {}
+ModelingService::ModelingService(Storage& storage)
+    : store(storage) {}
 
 ModelingService::~ModelingService() {
     if (!worker) return;
@@ -64,8 +71,8 @@ void ModelingService::start(int seriesId, med::Request request) {
     if (!seriesId) throw std::runtime_error("Выберите опубликованную серию");
 
     const auto series = store.series();
-    const auto selected = std::find_if(series.begin(), series.end(),
-                                       [seriesId](const SeriesCard& card) { return card.id == seriesId; });
+    const auto selected =
+        std::find_if(series.begin(), series.end(), [seriesId](const SeriesCard& card) { return card.id == seriesId; });
     if (selected == series.end()) throw std::runtime_error("Версия серии недоступна");
     const auto kind = seriesKind(selected->kind);
     if (kind == med::Kind::LayerCount && !request.single)
@@ -86,9 +93,12 @@ void ModelingService::start(int seriesId, med::Request request) {
     worker = QThread::create([this, job, kind, request] {
         try {
             CalcWorker::run(job->run, kind, request, cancelRequested, [this](int done, int total) {
-                QMetaObject::invokeMethod(this, [this, done, total] {
-                    if (!cancelRequested) emit progressChanged(done * 100 / total);
-                }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, done, total] {
+                        if (!cancelRequested) emit progressChanged(done * 100 / total);
+                    },
+                    Qt::QueuedConnection);
             });
         } catch (const std::exception& error) {
             job->error = QString::fromUtf8(error.what());
@@ -97,9 +107,12 @@ void ModelingService::start(int seriesId, med::Request request) {
     connect(worker, &QThread::finished, this, [this, job] {
         worker->deleteLater();
         worker = nullptr;
-        if (cancelRequested) emit cancelled();
-        else if (!job->error.isEmpty()) emit failed(job->error);
-        else emit completed(job->run);
+        if (cancelRequested)
+            emit cancelled();
+        else if (!job->error.isEmpty())
+            emit failed(job->error);
+        else
+            emit completed(job->run);
     });
     emit started();
     worker->start();

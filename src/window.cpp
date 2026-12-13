@@ -118,11 +118,25 @@ void Window::buildCatalog() {
     a->addRow(addMaterial);
     connect(addMaterial, &QPushButton::clicked, this, [this] {
         try {
-            const auto id = store.createMaterial(materialName->text(),
-                                 materialProperty->text(),
-                                 materialValue->value(),
-                                 materialUnit->text(),
-                                 materialSource->text());
+            const auto name = materialName->text().trimmed();
+            if (name.isEmpty()) {
+                error("Укажите название материала");
+                return;
+            }
+            if (store.materialExists(name)
+                && QMessageBox::question(this,
+                                         "Материал уже существует",
+                                         QString("Материал «%1» уже есть в каталоге.\n"
+                                                 "Обновить его свойство «%2»?")
+                                             .arg(name, materialProperty->text()),
+                                         QMessageBox::Yes | QMessageBox::No)
+                       != QMessageBox::Yes)
+                return;
+            const auto id = store.createMaterial(name,
+                                                 materialProperty->text(),
+                                                 materialValue->value(),
+                                                 materialUnit->text(),
+                                                 materialSource->text());
             refresh();
             materialCard->setCurrentIndex(materialCard->findData(id));
             status("Материал сохранён");
@@ -159,8 +173,10 @@ void Window::buildCatalog() {
         QStringList list;
         for (const auto& layer : layers) {
             const auto index = materialSelect->findData(layer.first);
-            list << QString("%1. %2, %3 м").arg(list.size() + 1).arg(materialSelect->itemText(index))
-                                          .arg(layer.second, 0, 'g', 9);
+            list << QString("%1. %2, %3 м")
+                        .arg(list.size() + 1)
+                        .arg(materialSelect->itemText(index))
+                        .arg(layer.second, 0, 'g', 9);
         }
         layersView->setText(list.isEmpty() ? QString("Слои пока не добавлены") : list.join("\n"));
     };
@@ -187,11 +203,22 @@ void Window::buildCatalog() {
     });
     connect(saveSample, &QPushButton::clicked, this, [this, showLayers] {
         try {
-            const auto id = store.createSample(sampleName->text(),
-                               sampleLength->value(),
-                               sampleWidth->value(),
-                               sampleClamp->text(),
-                               layers);
+            const auto name = sampleName->text().trimmed();
+            if (name.isEmpty()) {
+                error("Укажите название образца");
+                return;
+            }
+            if (store.sampleExists(name)
+                && QMessageBox::question(this,
+                                         "Образец уже существует",
+                                         QString("Образец «%1» уже есть в каталоге.\n"
+                                                 "Создать новую версию?")
+                                             .arg(name),
+                                         QMessageBox::Yes | QMessageBox::No)
+                       != QMessageBox::Yes)
+                return;
+            const auto id =
+                store.createSample(name, sampleLength->value(), sampleWidth->value(), sampleClamp->text(), layers);
             layers.clear();
             showLayers();
             refresh();
@@ -288,8 +315,7 @@ void Window::chooseCsv() {
     csvErrors->clear();
     try {
         QFile input(file);
-        if (!input.open(QIODevice::ReadOnly))
-            throw std::runtime_error("Не удалось открыть CSV");
+        if (!input.open(QIODevice::ReadOnly)) throw std::runtime_error("Не удалось открыть CSV");
         QStringDecoder utf8(QStringDecoder::Utf8);
         const QString contents = utf8.decode(input.readAll());
         if (input.error() != QFileDevice::NoError || utf8.hasError())
@@ -311,8 +337,9 @@ void Window::chooseCsv() {
                 csvTable->setItem(i, col + 1, new QTableWidgetItem(row.fields.value(col).trimmed()));
         }
         csvReady = !rows.empty();
-        csvErrors->setPlainText(csvReady ? QString("Загружено строк: %1. Проверьте данные перед публикацией.").arg(rows.size())
-                                        : QString("В CSV нет данных"));
+        csvErrors->setPlainText(
+            csvReady ? QString("Загружено строк: %1. Проверьте данные перед публикацией.").arg(rows.size())
+                     : QString("В CSV нет данных"));
     } catch (const std::exception& e) {
         csvErrors->setPlainText(QString::fromUtf8(e.what()));
         error(QString::fromUtf8(e.what()));
@@ -370,8 +397,9 @@ void Window::importCsv() {
             const double convertedY = med::alphaToSi(y, coefficientUnit);
             if (!std::isfinite(convertedX) || (type == med::Kind::Frequency && convertedX <= 0)
                 || (type == med::Kind::LayerCount && (convertedX < 1 || std::floor(convertedX) != convertedX))) {
-                diagnose("x", type == med::Kind::LayerCount ? "N должно быть положительным целым числом"
-                                                           : "недопустимое значение аргумента в СИ");
+                diagnose("x",
+                         type == med::Kind::LayerCount ? "N должно быть положительным целым числом"
+                                                       : "недопустимое значение аргумента в СИ");
                 continue;
             }
             if (!std::isfinite(convertedY)) {
@@ -404,6 +432,15 @@ void Window::importCsv() {
         s.thicknessM = thickness->value();
         s.acFieldAm = acField->value();
         s.fieldKnown = fieldKnown->isChecked();
+        if (store.seriesTitleExists(s.title)
+            && QMessageBox::question(this,
+                                     "Серия уже существует",
+                                     QString("Серия «%1» уже опубликована.\n"
+                                             "Опубликовать ещё одну с тем же названием?")
+                                         .arg(s.title),
+                                     QMessageBox::Yes | QMessageBox::No)
+                   != QMessageBox::Yes)
+            return;
         int id = store.importSeries(s, p);
         csvErrors->setPlainText(
             QString("Серия опубликована. RevisionId=%1, точек=%2. Хранение в СИ.").arg(id).arg(p.size()));
@@ -493,8 +530,8 @@ void Window::buildCalculate() {
             rangeA->setValue(points.front().x);
             rangeB->setValue(points.back().x);
             const auto series = store.series();
-            const auto selected = std::find_if(series.begin(), series.end(),
-                                               [id](const SeriesCard& card) { return card.id == id; });
+            const auto selected =
+                std::find_if(series.begin(), series.end(), [id](const SeriesCard& card) { return card.id == id; });
             if (selected == series.end()) return;
             clearCalculation();
             resultsTable->setHorizontalHeaderItem(0, new QTableWidgetItem(axisTitle(selected->kind)));
@@ -574,7 +611,9 @@ void Window::finishCalculation(const CalculationRun& run) {
         points.append(QJsonArray{point.x, point.alpha, voltage});
     }
     lastSnapshot = run.snapshot;
-    lastResult = {{"points", points}, {"maximum", result.maximum.alpha}, {"maximumX", result.maximum.x},
+    lastResult = {{"points", points},
+                  {"maximum", result.maximum.alpha},
+                  {"maximumX", result.maximum.x},
                   {"qDiagnostic", QString::fromStdString(result.qDiagnostic)}};
     if (result.q) lastResult["q"] = *result.q;
     if (!result.voltage.empty()) lastResult["warnings"] = QJsonArray{"Оценка по линейному предположению"};
@@ -596,8 +635,10 @@ void Window::showStoredResult(bool includeSource) {
         if (i < visibleCount) {
             for (int col = 0; col < 3; ++col) {
                 const auto value = row.at(col);
-                resultsTable->setItem(int(i), col, new QTableWidgetItem(
-                    value.isDouble() ? QString::number(value.toDouble(), 'g', 12) : QString("—")));
+                resultsTable->setItem(
+                    int(i),
+                    col,
+                    new QTableWidgetItem(value.isDouble() ? QString::number(value.toDouble(), 'g', 12) : QString("—")));
             }
         }
     }
@@ -617,7 +658,8 @@ void Window::showStoredResult(bool includeSource) {
         details << text;
     }
     const auto q = lastResult.value("q");
-    if (q.isDouble()) details << QString("Q=%1").arg(q.toDouble(), 0, 'g', 8);
+    if (q.isDouble())
+        details << QString("Q=%1").arg(q.toDouble(), 0, 'g', 8);
     else if (const auto diagnostic = lastResult.value("qDiagnostic").toString(); !diagnostic.isEmpty())
         details << diagnostic;
     if (const auto conditions = lastSnapshot.value("conditions").toString(); !conditions.isEmpty())
@@ -648,6 +690,15 @@ void Window::saveStudy() {
         QInputDialog::getText(this, "Сохранение исследования", "Название", QLineEdit::Normal, "Исследование", &ok);
     if (!ok || name.trimmed().isEmpty()) return;
     try {
+        if (store.studyNameExists(name.trimmed())
+            && QMessageBox::question(this,
+                                     "Исследование уже существует",
+                                     QString("Исследование «%1» уже сохранено.\n"
+                                             "Сохранить ещё одно с тем же названием?")
+                                         .arg(name),
+                                     QMessageBox::Yes | QMessageBox::No)
+                   != QMessageBox::Yes)
+            return;
         int id = store.saveStudy(name, lastSnapshot, lastResult, saveKey);
         status(QString("Сохранено исследование #%1").arg(id));
         refresh();
@@ -767,10 +818,12 @@ void Window::compareSeries() {
 
     try {
         const auto series = store.series();
-        const auto first = std::find_if(series.begin(), series.end(),
-                                       [firstId](const SeriesCard& card) { return card.id == firstId; });
-        const auto second = std::find_if(series.begin(), series.end(),
-                                        [secondId](const SeriesCard& card) { return card.id == secondId; });
+        const auto first = std::find_if(series.begin(), series.end(), [firstId](const SeriesCard& card) {
+            return card.id == firstId;
+        });
+        const auto second = std::find_if(series.begin(), series.end(), [secondId](const SeriesCard& card) {
+            return card.id == secondId;
+        });
         if (first == series.end() || second == series.end())
             throw std::runtime_error("Одна из выбранных серий больше не доступна");
         if (first->kind != second->kind)
@@ -798,17 +851,23 @@ void Window::compareSeries() {
         }
 
         const auto name = [](const SeriesCard& card) { return QString("#%1 · %2").arg(card.id).arg(card.title); };
-        comparisonPlot->showComparison(std::move(firstPoints), std::move(secondPoints), name(*first), name(*second),
-                                       axisTitle(first->kind), kind == med::Kind::LayerCount);
+        comparisonPlot->showComparison(std::move(firstPoints),
+                                       std::move(secondPoints),
+                                       name(*first),
+                                       name(*second),
+                                       axisTitle(first->kind),
+                                       kind == med::Kind::LayerCount);
         const auto canUseLog = comparisonPlot->supportsLogarithmicScale();
         comparisonLog->setEnabled(canUseLog);
         if (!canUseLog) comparisonLog->setChecked(false);
-        comparisonLog->setToolTip(canUseLog ? QString() : "Логарифмическая шкала доступна для положительных частот или полей");
+        comparisonLog->setToolTip(canUseLog ? QString()
+                                            : "Логарифмическая шкала доступна для положительных частот или полей");
         comparisonPlot->setLogarithmicScale(canUseLog && comparisonLog->isChecked());
-        comparisonInfo->setText(QString("RMSE: %1 В/А    Максимальная абсолютная ошибка: %2 В/А    Сопоставлено точек: %3")
-                                    .arg(result.errors.rmse, 0, 'g', 8)
-                                    .arg(result.errors.maxAbsoluteError, 0, 'g', 8)
-                                    .arg(result.points.size()));
+        comparisonInfo->setText(
+            QString("RMSE: %1 В/А    Максимальная абсолютная ошибка: %2 В/А    Сопоставлено точек: %3")
+                .arg(result.errors.rmse, 0, 'g', 8)
+                .arg(result.errors.maxAbsoluteError, 0, 'g', 8)
+                .arg(result.points.size()));
         comparison = SeriesComparison{*first, *second, std::move(result)};
         comparisonOutput->setCurrentWidget(comparisonPlot->parentWidget());
         comparisonCsv->setEnabled(true);
@@ -957,8 +1016,10 @@ void Window::refresh(bool resetRanges) {
         for (const auto& card : series)
             combo->addItem(QString("#%1 · %2 · %3").arg(card.id).arg(card.title).arg(card.kind), card.id);
         const auto index = combo->findData(previous);
-        if (index >= 0) combo->setCurrentIndex(index);
-        else if (fallback < combo->count()) combo->setCurrentIndex(fallback);
+        if (index >= 0)
+            combo->setCurrentIndex(index);
+        else if (fallback < combo->count())
+            combo->setCurrentIndex(fallback);
         return previous != combo->currentData().toInt();
     };
     if ((refillSeries(seriesSelect, 0) || resetRanges) && seriesSelect->count()) {

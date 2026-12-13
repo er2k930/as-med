@@ -7,17 +7,21 @@
 #include <algorithm>
 #include <cmath>
 
-Plot::Plot(QWidget* parent) : QWidget(parent) {
+Plot::Plot(QWidget* parent)
+    : QWidget(parent) {
     setMinimumHeight(300);
     setAutoFillBackground(true);
 }
 
-void Plot::showData(std::vector<med::Point> source, std::vector<med::Point> calculated, const QString& xAxis,
-                    bool logScale, bool discreteAxis) {
+void Plot::showData(std::vector<med::Point> source,
+                    std::vector<med::Point> calculated,
+                    const QString& xAxis,
+                    bool logScale,
+                    bool discreteAxis) {
     if (logScale && !discreteAxis) {
         // A positive calculation interval may come from a series that also has nonpositive arguments.
-        source.erase(std::remove_if(source.begin(), source.end(),
-                                    [](const med::Point& point) { return point.x <= 0; }), source.end());
+        source.erase(std::remove_if(source.begin(), source.end(), [](const med::Point& point) { return point.x <= 0; }),
+                     source.end());
     }
     first = std::move(source);
     second = std::move(calculated);
@@ -29,8 +33,12 @@ void Plot::showData(std::vector<med::Point> source, std::vector<med::Point> calc
     setLogarithmicScale(logScale);
 }
 
-void Plot::showComparison(std::vector<med::Point> a, std::vector<med::Point> b, const QString& aLabel,
-                          const QString& bLabel, const QString& xAxis, bool discreteAxis) {
+void Plot::showComparison(std::vector<med::Point> a,
+                          std::vector<med::Point> b,
+                          const QString& aLabel,
+                          const QString& bLabel,
+                          const QString& xAxis,
+                          bool discreteAxis) {
     first = std::move(a);
     second = std::move(b);
     firstLabel = aLabel;
@@ -76,8 +84,10 @@ void Plot::paintEvent(QPaintEvent*) {
     painter.drawText(QRectF(-box.height() / 2, -12, box.height(), 24), Qt::AlignCenter, "αE, В/А");
     painter.restore();
     if (first.empty() && second.empty()) {
-        painter.drawText(box, Qt::AlignCenter, comparison ? "Выберите две серии и нажмите «Сравнить»"
-                                                        : "Импортируйте серию и запустите расчёт");
+        painter.drawText(box,
+                         Qt::AlignCenter,
+                         comparison ? "Выберите две серии и нажмите «Сравнить»"
+                                    : "Импортируйте серию и запустите расчёт");
         return;
     }
 
@@ -117,7 +127,8 @@ void Plot::paintEvent(QPaintEvent*) {
         painter.setPen(QColor("#e5e7eb"));
         painter.drawLine(QPointF(box.left(), py), QPointF(box.right(), py));
         painter.setPen(QColor("#475569"));
-        painter.drawText(QRectF(box.left() - 62, py - 10, 55, 20), Qt::AlignRight | Qt::AlignVCenter,
+        painter.drawText(QRectF(box.left() - 62, py - 10, 55, 20),
+                         Qt::AlignRight | Qt::AlignVCenter,
                          QString::number(y, 'g', 4));
     }
     if (discrete) {
@@ -150,8 +161,10 @@ void Plot::paintEvent(QPaintEvent*) {
             painter.setBrush(color);
             for (const auto& point : curve) {
                 const QPointF center(mapX(point.x), mapY(point.alpha));
-                if (square) painter.drawRect(QRectF(center - QPointF(3, 3), QSizeF(6, 6)));
-                else painter.drawEllipse(center, 3.5, 3.5);
+                if (square)
+                    painter.drawRect(QRectF(center - QPointF(3, 3), QSizeF(6, 6)));
+                else
+                    painter.drawEllipse(center, 3.5, 3.5);
             }
         }
     };
@@ -167,5 +180,6 @@ void Plot::paintEvent(QPaintEvent*) {
     };
     const auto width = box.width() / 2;
     if (!first.empty()) drawLegend(firstColor, firstLabel, box.left(), width, false);
-    if (!second.empty()) drawLegend(secondColor, secondLabel, box.left() + (first.empty() ? 0 : width), width, comparison);
+    if (!second.empty())
+        drawLegend(secondColor, secondLabel, box.left() + (first.empty() ? 0 : width), width, comparison);
 }

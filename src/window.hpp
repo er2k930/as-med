@@ -27,8 +27,9 @@ class Window : public QMainWindow {
     QLineEdit *materialName = nullptr, *materialProperty = nullptr, *materialUnit = nullptr, *materialSource = nullptr,
               *sampleName = nullptr, *sampleClamp = nullptr;
     QDoubleSpinBox *materialValue = nullptr, *sampleLength = nullptr, *sampleWidth = nullptr, *layerThickness = nullptr;
-    QComboBox *materialCard = nullptr, *materialSelect = nullptr, *sampleSelect = nullptr, *importSample = nullptr, *kind = nullptr,
-              *xUnit = nullptr, *alphaUnit = nullptr, *origin = nullptr, *signal = nullptr, *seriesSelect = nullptr;
+    QComboBox *materialCard = nullptr, *materialSelect = nullptr, *sampleSelect = nullptr, *importSample = nullptr,
+              *kind = nullptr, *xUnit = nullptr, *alphaUnit = nullptr, *origin = nullptr, *signal = nullptr,
+              *seriesSelect = nullptr;
     QLineEdit *seriesTitle = nullptr, *seriesSource = nullptr, *seriesConditions = nullptr, *historyName = nullptr;
     QDoubleSpinBox *thickness = nullptr, *acField = nullptr, *rangeA = nullptr, *rangeB = nullptr;
     QSpinBox* gridCount = nullptr;
