@@ -55,4 +55,17 @@ struct Metrics {
 
 Metrics metrics(const std::vector<std::pair<double, double>>& aligned);
 
+struct AlignedPoint {
+    double x, first, second;
+};
+
+struct Comparison {
+    std::vector<AlignedPoint> points;
+    Metrics errors;
+};
+
+// Frequency and field use the combined measured arguments within the common range.
+// Layer count uses common integer keys and requires the same sample at each pair.
+Comparison compare(const std::vector<Point>& first, const std::vector<Point>& second, Kind kind);
+
 } // namespace med
